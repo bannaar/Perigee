@@ -1,4 +1,4 @@
-// PERIGEE v0.0.0.5 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.6 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -157,7 +157,7 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
-constexpr const char* kVersion="0.0.0.5";
+constexpr const char* kVersion="0.0.0.6";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;
@@ -167,6 +167,9 @@ struct Game {
     std::string target="Cinder Ring Station";
     double mouse_x=0,mouse_y=0; bool mouse_captured=false;
     Audio audio; bool audio_on=true; Gamepad pad; PadState pad_prev; bool hardpoints=false, lights=false, scoop=false;
+    enum class Travel{Normal,Charging,Supercruise,Interdicted} travel=Travel::Normal;
+    double charge_t=0, sc_dist_ls=420, sc_speed_c=0; std::string sc_dest="Cinder Ring Station";
+    double escape_x=0,escape_y=0,interdict_t=0; int sc_dest_idx=0;
     float shake=0; double ext_dist=42; int target_idx=0; double warn_t=0;
     // traffic NPCs: simple orbiting ships
     struct Npc{double a,r,h,sp;}; std::vector<Npc> npcs{{0,900,120,0.02},{2.4,1200,-80,0.015},{4.2,700,260,0.025}};
@@ -391,6 +394,16 @@ void draw_hud(){
         hud_text(cx-150,148,1.5f,fmt("PAD %.0f M",dp.len())+(s.gear?"  GEAR OK":"  GEAR UP - PRESS G"),s.gear?pal::kGood:pal::kDanger);
         if(s.speed()>22) hud_text(cx-120,174,1.5f,"TOO FAST TO LAND",pal::kDanger);
     }
+    if(g.travel==Game::Travel::Charging) hud_text(cx-160,120,2.0f,fmt("FSD CHARGING %.0f%%",(1-g.charge_t/4)*100),pal::kHud);
+    if(g.travel==Game::Travel::Supercruise||g.travel==Game::Travel::Interdicted){
+        panel(cx-320,96,640,86,0.85f);
+        hud_text(cx-290,110,1.9f,(g.travel==Game::Travel::Interdicted?"INTERDICTION - FOLLOW ESCAPE VECTOR":"SUPERCRUISE - "+g.sc_dest),g.travel==Game::Travel::Interdicted?pal::kDanger:pal::kTeal);
+        hud_text(cx-290,142,1.5f,fmt("%.1f LS  ",g.sc_dist_ls)+fmt("%.2f C  ETA ",g.sc_speed_c)+fmt("%.0f S  J DROP",g.sc_dist_ls/std::max(0.001,g.sc_speed_c)),pal::kText);
+        if(g.travel==Game::Travel::Interdicted){
+            setc(pal::kGood); glBegin(GL_LINE_LOOP);
+            for(int i=0;i<24;i++){double a=i*6.28318/24; glVertex2f(cx+float(g.escape_x)*220+std::cos(a)*36,cy+float(g.escape_y)*160+std::sin(a)*36);} glEnd();
+        }
+    }
     if(g.galaxymap){
         panel(60,50,g.W-120,g.H-100,0.96f);
         hud_text(90,72,2.6f,"GALAXY MAP - HUMAN BUBBLE (50 SYSTEMS)",pal::kText);
@@ -468,6 +481,7 @@ void setup_view(const std::string& v){
     else if(v=="docked"){ g.ship.dock=DockState::Docked; g.status="Welcome to Cinder Ring."; }
     else if(v=="help"){ g.help=true; }
     else if(v=="settings"){ g.settings=true; }
+    else if(v=="supercruise"){ g.travel=Game::Travel::Supercruise; g.sc_dist_ls=318; g.sc_speed_c=12.4; g.ship.throttle=0.7; }
     else if(v=="galaxymap"){ g.galaxymap=true; }
     else if(v=="hud"){ g.ship.throttle=0.55; g.ship.pips.eng=3; g.ship.pips.wep=1; }
     // cockpit default
@@ -533,10 +547,12 @@ int main(int argc,char** argv){
                         g.target=g.bubble[g.cur_system].station.empty()?"No station":g.bubble[g.cur_system].station;
                         g.status="Hyperspace jump complete: "+g.bubble[g.cur_system].name;
                         g.ship.pos={0,0,1800}; g.ship.vel={0,0,0}; g.galaxymap=false; g.audio.tone(330);
-                    } else { // cycle selection to next in-range system
-                        for(int k=1;k<=50;k++){ int cand=(g.sel_system+k)%50;
-                            if(g.bubble[cand].dist(g.bubble[g.cur_system])<=12){ g.sel_system=cand; break; } }
-                        g.status="Jump target: "+g.bubble[g.sel_system].name+" (M map, J jump)";
+                    } else if(g.travel==Game::Travel::Normal){
+                        if(g.ship.dock==DockState::Docked||g.station.inside_bay(g.ship.pos)) g.status="Mass locked - clear the station first.";
+                        else { g.travel=Game::Travel::Charging; g.charge_t=4; g.status="FSD charging..."; g.audio.tone(220); }
+                    } else if(g.travel==Game::Travel::Supercruise){
+                        g.travel=Game::Travel::Normal; g.ship.pos={0,0,1800}; g.ship.vel={0,0,0};
+                        g.status="Dropped from supercruise at "+g.sc_dest; g.audio.tone(550);
                     }
                 }
                 else if(sc==SC_X){ g.ship.throttle=0; }
@@ -552,6 +568,10 @@ int main(int argc,char** argv){
                 else if(sc==SC_DOWN) g.ship.pips.adjust(0,-1);
                 else if(sc==SC_LEFT) g.ship.pips.adjust(1,1);
                 else if(sc==SC_RIGHT) g.ship.pips.adjust(2,1);
+                else if(sc==SC_Y){ const char* d[]={"Cinder Ring Station","Ferrite Belt","Cinder Prime","Nav Beacon"};
+                    const double dists[]={420,680,1250,180}; g.sc_dest_idx=(g.sc_dest_idx+1)%4;
+                    g.sc_dest=d[g.sc_dest_idx]; g.sc_dist_ls=dists[g.sc_dest_idx];
+                    g.status="Supercruise destination: "+g.sc_dest; }
                 else if(sc==SC_L){ g.lights=!g.lights; g.status=g.lights?"Lights on":"Lights off"; }
                 else if(sc==SC_HOME){ g.scoop=!g.scoop; g.status=g.scoop?"Cargo scoop deployed":"Cargo scoop retracted"; }
                 else if(sc==SC_U&&g.ship.dock!=DockState::Docked){ g.hardpoints=!g.hardpoints; g.status=g.hardpoints?"Hardpoints deployed":"Hardpoints retracted"; g.audio.tone(480); }
@@ -581,6 +601,26 @@ int main(int argc,char** argv){
         unsigned now=SDL_GetTicks(); double dt=std::min(0.05,(now-last)/1000.0); last=now;
         if(dt<=0) dt=1.0/60;
         g.t+=dt; g.station.rot+=g.station.rot_rate*dt;
+        if(g.travel==Game::Travel::Charging){ g.charge_t-=dt; g.ship.heat=std::min(1.0,g.ship.heat+dt*0.05);
+            if(g.charge_t<=0){ g.travel=Game::Travel::Supercruise; g.status="Supercruise engaged - Y destination, J drop"; g.audio.tone(880); } }
+        if(g.travel==Game::Travel::Supercruise||g.travel==Game::Travel::Interdicted){
+            double cap=supercruise_cap_c(g.sc_dist_ls);
+            double want=std::max(0.001,cap*std::clamp(g.ship.throttle,0.1,1.0));
+            g.sc_speed_c += (want-g.sc_speed_c)*std::min(1.0,dt*0.7);
+            g.sc_dist_ls=std::max(0.0,g.sc_dist_ls-g.sc_speed_c*dt);
+            if(g.travel==Game::Travel::Supercruise && g.sc_dist_ls<300 && g.sc_dist_ls>200 && std::fmod(g.t,37.0)<dt){
+                g.travel=Game::Travel::Interdicted; g.interdict_t=9; g.escape_x=0.4; g.escape_y=-0.3;
+                g.status="Interdiction! Follow escape vector or submit (throttle zero)."; g.audio.tone(180); }
+            if(g.travel==Game::Travel::Interdicted){
+                g.interdict_t-=dt; g.escape_x=std::sin(g.t*0.7)*0.55; g.escape_y=std::cos(g.t*0.53)*0.45;
+                bool on=std::abs(g.mouse_x-g.escape_x)<0.28&&std::abs(g.mouse_y-g.escape_y)<0.28;
+                if(on) g.interdict_t-=dt*1.6;
+                if(g.ship.throttle<0.05){ g.travel=Game::Travel::Normal; g.status="Submitted to interdiction - pirate on scanner!"; }
+                else if(g.interdict_t<=0){ g.travel=Game::Travel::Supercruise; g.status="Evaded interdiction."; g.audio.tone(990); }
+            }
+            if(g.sc_dist_ls<=0.5){ g.travel=Game::Travel::Normal; g.ship.pos={0,0,1800}; g.ship.vel={0,0,0};
+                g.status="Safe disengage at "+g.sc_dest; g.audio.tone(770); }
+        }
         if(g.ship.dock!=DockState::Docked){
             Input in;
             in.pitch=-g.mouse_y; in.roll=g.mouse_x;

@@ -16,3 +16,6 @@ Flight physics: mass/inertia, angular dampening FA-on, true Newtonian FA-off, th
 
 ## v0.0.0.5
 Controls audit vs Elite + gamepad support (sticks/triggers/buttons/dpad pips, deadzones, mapping tests), hardpoints/lights/scoop keys, CONTROLS.md.
+
+## v0.0.0.6
+Supercruise: J FSD charge/drop, Y destinations, gravity-well speed cap, ETA, interdiction escape-vector event, safe disengage.
