@@ -22,3 +22,6 @@ Supercruise: J FSD charge/drop, Y destinations, gravity-well speed cap, ETA, int
 
 ## v0.0.0.7
 Careers seed: credits/cargo, docked market/outfitting/shipyard/missions/cartographics, hardpoint weapons vs pirate AI + bounty, mining laser yield.
+
+## v0.0.0.8
+System map (B), discovery honk (H) cartographics data, save/load F5/F8.

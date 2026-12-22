@@ -1,4 +1,4 @@
-// PERIGEE v0.0.0.7 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.8 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -157,12 +157,12 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
-constexpr const char* kVersion="0.0.0.7";
+constexpr const char* kVersion="0.0.0.8";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;
     bool help=false, settings=false, external=false, quit=false, galaxymap=false;
-    std::vector<StarSystem> bubble=generate_bubble(); int cur_system=0, sel_system=1;
+    bool systemmap=false; std::vector<StarSystem> bubble=generate_bubble(); int cur_system=0, sel_system=1;
     std::string status="Request docking (N) within 7.5 km. F1 help.";
     std::string target="Cinder Ring Station";
     double mouse_x=0,mouse_y=0; bool mouse_captured=false;
@@ -414,6 +414,25 @@ void draw_hud(){
             for(int i=0;i<24;i++){double a=i*6.28318/24; glVertex2f(cx+float(g.escape_x)*220+std::cos(a)*36,cy+float(g.escape_y)*160+std::sin(a)*36);} glEnd();
         }
     }
+    if(g.systemmap){
+        panel(60,50,g.W-120,g.H-100,0.96f);
+        auto&sys=g.bubble[g.cur_system];
+        hud_text(90,72,2.6f,"SYSTEM MAP - "+sys.name,pal::kText);
+        hud_text(90,108,1.3f,std::string("Star ")+sys.star_class+"  "+sys.economy+"  "+sys.faction+"  B close  H honk",pal::kMuted);
+        float cxm=g.W/2-180, cym=g.H/2+30;
+        setc(pal::kHud); quad2(cxm-14,cym-14,28,28); hud_text(cxm-30,cym+24,1.2f,sys.name+" star",pal::kHud);
+        const char* pc[]={"Rocky","Metal-rich","Gas giant","Ice","Water","Earth-like","Ammonia","High metal"};
+        for(int i=0;i<sys.planets;i++){
+            float r=70+i*38; setc(pal::kHudDim,0.5f); glBegin(GL_LINE_LOOP);
+            for(int k=0;k<48;k++){double a=k*6.28318/48; glVertex2f(cxm+std::cos(a)*r,cym+std::sin(a)*r*0.72f);} glEnd();
+            double a=i*2.4+sys.id; float px=cxm+std::cos(a)*r, py=cym+std::sin(a)*r*0.72f;
+            Col c=i%3==0?Col{0.35f,0.6f,0.9f}:i%3==1?Col{0.8f,0.6f,0.35f}:Col{0.6f,0.85f,0.8f};
+            setc(c); quad2(px-7,py-7,14,14);
+            hud_text(px+11,py-6,1.05f,sys.name+" "+char('A'+i)+" "+pc[(i+sys.id)%8],c);
+        }
+        if(sys.has_station) hud_text(90,g.H-110,1.4f,"Station: "+sys.station+"   Belts: "+std::to_string(sys.belts),pal::kTeal);
+        glDisable(GL_BLEND); return;
+    }
     if(g.galaxymap){
         panel(60,50,g.W-120,g.H-100,0.96f);
         hud_text(90,72,2.6f,"GALAXY MAP - HUMAN BUBBLE (50 SYSTEMS)",pal::kText);
@@ -491,6 +510,7 @@ void setup_view(const std::string& v){
     else if(v=="docked"){ g.ship.dock=DockState::Docked; g.status="Welcome to Cinder Ring."; }
     else if(v=="help"){ g.help=true; }
     else if(v=="settings"){ g.settings=true; }
+    else if(v=="systemmap"){ g.systemmap=true; }
     else if(v=="combat"){ g.hardpoints=true; g.pirate_pos={120,40,700}; g.status="Pirate contact - Space fire"; }
     else if(v=="supercruise"){ g.travel=Game::Travel::Supercruise; g.sc_dist_ls=318; g.sc_speed_c=12.4; g.ship.throttle=0.7; }
     else if(v=="galaxymap"){ g.galaxymap=true; }
@@ -550,6 +570,13 @@ int main(int argc,char** argv){
                 else if(sc==SC_G){ g.ship.gear=!g.ship.gear; g.status=g.ship.gear?"Landing gear deployed":"Landing gear retracted"; g.audio.tone(520); }
                 else if(sc==SC_V){ g.external=!g.external; }
                 else if(sc==SC_M){ g.galaxymap=!g.galaxymap; }
+                else if(sc==SC_B){ g.systemmap=!g.systemmap; }
+                else if(sc==SC_H){ long gain=800+g.bubble[g.cur_system].planets*350; g.data_value+=gain;
+                    g.status="Discovery honk: "+std::to_string(g.bubble[g.cur_system].planets)+" bodies, data +"+std::to_string(gain)+" CR"; g.audio.tone(440); }
+                else if(sc==62){ FILE* f=std::fopen("perigee_save.txt","w");
+                    if(f){ std::fprintf(f,"%ld %d %ld %d %d %d %.3f %.3f\n",g.credits,g.cargo_ore,g.data_value,g.cur_system,g.mission_state,g.fsd_grade,g.ship.fuel,g.ship.hull); std::fclose(f); g.status="Saved (F5). F8 load."; } }
+                else if(sc==65){ FILE* f=std::fopen("perigee_save.txt","r");
+                    if(f){ if(std::fscanf(f,"%ld %d %ld %d %d %d %lf %lf",&g.credits,&g.cargo_ore,&g.data_value,&g.cur_system,&g.mission_state,&g.fsd_grade,&g.ship.fuel,&g.ship.hull)==8) g.status="Loaded save."; std::fclose(f);} else g.status="No save found."; }
                 else if(sc==SC_J){
                     double dd=g.bubble[g.sel_system].dist(g.bubble[g.cur_system]);
                     Fsd fsd; fsd.fuel=g.ship.fuel;
