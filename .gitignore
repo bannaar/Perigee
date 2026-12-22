@@ -1,0 +1,7 @@
+build/
+harness-build/
+harness-results/
+harness-results-*.tar.gz
+perigee_save.db
+perigee.cfg
+*.ppm

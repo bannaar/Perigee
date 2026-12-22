@@ -1,0 +1,534 @@
+// PERIGEE Phase 0 client: cockpit + HUD + weak-yaw flight + docking.
+// C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
+// Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
+// R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
+// G gear, N request docking, T target, V external, F1 help, F10 settings.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+#include "../sim/flight.h"
+#include "platform.h"
+
+using namespace perigee;
+namespace {
+#include "font.h"
+#include "audio.h"
+
+struct Col{float r,g,b;};
+namespace pal{ // HELION UI palette: deep space/teal/amber
+constexpr Col kHud{1.0f,0.62f,0.18f};      // amber HUD primary
+constexpr Col kHudDim{0.65f,0.40f,0.14f};
+constexpr Col kTeal{0.25f,0.85f,0.80f};
+constexpr Col kText{0.93f,0.96f,0.98f};
+constexpr Col kMuted{0.62f,0.70f,0.80f};
+constexpr Col kDanger{1.0f,0.35f,0.28f};
+constexpr Col kGood{0.45f,0.90f,0.55f};
+constexpr Col kPanel{0.04f,0.06f,0.09f};
+constexpr Col kBorder{0.45f,0.58f,0.70f};
+}
+void setc(Col c,float a=1){ glColor4f(c.r,c.g,c.b,a); }
+void quad2(float x,float y,float w,float h){ glBegin(GL_QUADS); glVertex2f(x,y);glVertex2f(x+w,y);glVertex2f(x+w,y+h);glVertex2f(x,y+h); glEnd(); }
+void line2(float x1,float y1,float x2,float y2){ glBegin(GL_LINES); glVertex2f(x1,y1);glVertex2f(x2,y2); glEnd(); }
+void panel(float x,float y,float w,float h,float a=0.82f){
+    setc(pal::kPanel,a); quad2(x,y,w,h);
+    setc(pal::kBorder,0.9f); glLineWidth(1);
+    glBegin(GL_LINE_LOOP); glVertex2f(x,y);glVertex2f(x+w,y);glVertex2f(x+w,y+h);glVertex2f(x,y+h); glEnd();
+}
+std::string fmt(const char* f,double v){ char b[128]; std::snprintf(b,sizeof b,f,v); return b; }
+
+// ---- 3D cel helpers ----
+Vec3 g_sun_dir = Vec3{0.45,0.35,-0.82}.norm();
+void face(Vec3 a,Vec3 b,Vec3 c,Vec3 d,Col base,float emissive=0){
+    Vec3 n=(b-a).cross(c-a).norm();
+    double diff=std::max(0.0,n.dot(g_sun_dir));
+    double band = diff>0.75?1.0:diff>0.45?0.78:diff>0.2?0.58:0.42; // cel bands, readable floor
+    float k=float(band+emissive);
+    glColor3f(std::min(1.0f,base.r*k),std::min(1.0f,base.g*k),std::min(1.0f,base.b*k));
+    glBegin(GL_QUADS);
+    glVertex3f(a.x,a.y,a.z);glVertex3f(b.x,b.y,b.z);glVertex3f(c.x,c.y,c.z);glVertex3f(d.x,d.y,d.z);
+    glEnd();
+    // dark edge
+    glColor3f(base.r*0.25f,base.g*0.25f,base.b*0.25f); glLineWidth(1);
+    glBegin(GL_LINE_LOOP);
+    glVertex3f(a.x,a.y,a.z);glVertex3f(b.x,b.y,b.z);glVertex3f(c.x,c.y,c.z);glVertex3f(d.x,d.y,d.z);
+    glEnd();
+}
+void box(Vec3 c,Vec3 s,Col col,float em=0){ // axis-aligned box center/size
+    double x=s.x/2,y=s.y/2,z=s.z/2;
+    Vec3 v[8]={{c.x-x,c.y-y,c.z-z},{c.x+x,c.y-y,c.z-z},{c.x+x,c.y+y,c.z-z},{c.x-x,c.y+y,c.z-z},
+               {c.x-x,c.y-y,c.z+z},{c.x+x,c.y-y,c.z+z},{c.x+x,c.y+y,c.z+z},{c.x-x,c.y+y,c.z+z}};
+    face(v[4],v[5],v[6],v[7],col,em); face(v[1],v[0],v[3],v[2],col,em);
+    face(v[5],v[1],v[2],v[6],col,em); face(v[0],v[4],v[7],v[3],col,em);
+    face(v[7],v[6],v[2],v[3],col,em); face(v[0],v[1],v[5],v[4],col,em);
+}
+// Lofted hull section: superellipse-ish octagon rings along Z
+void loft(const std::vector<std::pair<double,double>>& rings,double w,double h,Col col,Col accent){
+    // rings: (z, scale)
+    auto pt=[&](int i,double z,double sc){
+        double a=i*3.14159265/4+0.3927;
+        return Vec3{std::cos(a)*w*sc, std::sin(a)*h*sc, z};
+    };
+    for(size_t r=0;r+1<rings.size();r++){
+        for(int i=0;i<8;i++){
+            Col c=(i==2||i==6)?accent:col;
+            face(pt(i,rings[r].first,rings[r].second),pt(i+1,rings[r].first,rings[r].second),
+                 pt(i+1,rings[r+1].first,rings[r+1].second),pt(i,rings[r+1].first,rings[r+1].second),c);
+        }
+    }
+}
+// Aster starter ship (white/orange, blue canopy/engine) at origin facing -Z, ~14m
+void draw_aster(double t,bool gear){
+    Col white{0.88f,0.90f,0.92f}, orange{0.95f,0.45f,0.12f}, dark{0.22f,0.25f,0.30f};
+    loft({{-9,0.25},{-6,0.75},{-1,1.0},{4,0.95},{7,0.8}},3.2,2.0,white,orange);
+    // canopy
+    loft({{-6.5,0.4},{-4.5,0.75},{-2,0.6}},1.5,1.1,Col{0.15f,0.45f,0.85f},Col{0.3f,0.7f,1.0f});
+    glPushMatrix(); glTranslatef(0,1.2f,0);
+    loft({{-6.5,0.4},{-4.5,0.75},{-2,0.6}},1.5,0.9,Col{0.15f,0.45f,0.85f},Col{0.3f,0.7f,1.0f});
+    glPopMatrix();
+    // swept wings
+    for(int s=-1;s<=1;s+=2){
+        face({s*2.5,-0.4,-1},{s*9.0,-0.7,4.5},{s*9.5,-0.7,6},{s*2.5,-0.4,5},white);
+        face({s*9.0,-0.7,4.5},{s*9.5,-0.7,6},{s*9.5,-0.2,6},{s*9.0,-0.2,4.5},orange);
+        box({s*3.4,-1.2,5.5},{1.6,1.6,3.5},dark); // engine pods
+        box({s*3.4,-1.2,7.4},{1.2,1.2,0.3},Col{0.3f,0.65f,1.0f},0.9f);
+    }
+    box({0,1.9,3.5},{0.4,2.2,3.0},orange); // tail fin
+    if(gear){ for(int s=-1;s<=1;s+=2) box({s*2.2,-3.0,1},{0.35,2.4,0.35},dark);
+              box({0,-2.8,-5},{0.35,2.0,0.35},dark); }
+    (void)t;
+}
+void draw_station(const Station& st,double t){
+    Col steel{0.55f,0.62f,0.70f}, dark{0.30f,0.35f,0.42f}, warm{1.0f,0.75f,0.40f};
+    glPushMatrix();
+    glRotatef(float(st.rot*57.2958),0,0,1);
+    // ring: 24 segments
+    for(int i=0;i<24;i++){
+        double a=i*6.28318/24, a2=(i+1)*6.28318/24;
+        Vec3 p1{std::cos(a)*st.radius,std::sin(a)*st.radius,-60},p2{std::cos(a2)*st.radius,std::sin(a2)*st.radius,-60};
+        Vec3 p3{std::cos(a2)*st.radius,std::sin(a2)*st.radius,60},p4{std::cos(a)*st.radius,std::sin(a)*st.radius,60};
+        face(p1,p2,p3,p4,i%6==0?dark:steel);
+        // habitat pods + warm windows
+        if(i%3==0){
+            Vec3 c{std::cos(a+0.13)*(st.radius+40),std::sin(a+0.13)*(st.radius+40),0};
+            box(c,{70,50,90},i%6==0?Col{0.75f,0.55f,0.30f}:steel);
+            box(c+Vec3{0,0,48},{50,8,4},warm,0.8f);
+        }
+        // spokes
+        if(i%6==0){
+            Vec3 c{std::cos(a)*st.radius/2,std::sin(a)*st.radius/2,-90};
+            box(c,{std::abs(std::cos(a))*st.radius+30,std::abs(std::sin(a))*st.radius+30,36},dark);
+        }
+    }
+    glPopMatrix();
+    // hub cylinder-ish (loft along Z) + mailslot face (non-rotating frame for gameplay clarity)
+    (void)steel;
+    // mailslot frame: 4 slabs around opening at slot_z, red/green lights
+    double W=300,H=250,sw=st.slot_w,sh=st.slot_h;
+    box({-(sw/2+(W-sw)/4),0,st.slot_z},{(W-sw)/2,H,24},dark);
+    box({ (sw/2+(W-sw)/4),0,st.slot_z},{(W-sw)/2,H,24},dark);
+    box({0, (sh/2+(H-sh)/4),st.slot_z},{sw,(H-sh)/2,24},dark);
+    box({0,-(sh/2+(H-sh)/4),st.slot_z},{sw,(H-sh)/2,24},dark);
+    bool blink=std::fmod(t,1.2)<0.7;
+    box({-sw/2-8,0,st.slot_z+14},{8,sh,6},Col{1,0.2f,0.15f},blink?1.2f:0.3f);   // red left
+    box({ sw/2+8,0,st.slot_z+14},{8,sh,6},Col{0.2f,1,0.35f},blink?1.2f:0.3f);  // green right
+    // approach guide lights
+    for(int i=1;i<=4;i++) box({0,-sh/2-14,st.slot_z+i*90},{10,5,10},Col{0.3f,0.8f,1.0f},0.9f);
+    // interior bay: walls, pad, hologram ring
+    box({0,-150,120},{520,10,300},Col{0.42f,0.48f,0.56f}); box({0,170,120},{520,10,300},Col{0.36f,0.42f,0.50f});
+    box({-265,0,120},{10,330,300},Col{0.38f,0.44f,0.52f}); box({265,0,120},{10,330,300},Col{0.38f,0.44f,0.52f});
+    box({0,0,-30},{530,340,10},Col{0.20f,0.24f,0.30f});
+    box(st.pad_pos,{110,6,110},Col{0.95f,0.65f,0.20f},0.7f);
+    box(st.pad_pos+Vec3{0,5,0},{70,2,70},Col{0.25f,0.30f,0.38f});
+    for(int i=0;i<16;i++){ double a=i*6.28318/16;
+        box(st.pad_pos+Vec3{std::cos(a)*52,10+4*std::sin(t*2+i),std::sin(a)*52},{6,6,6},pal::kTeal,1.0f); }
+}
+struct Rock{Vec3 p;double s;int seed;};
+std::vector<Rock> g_rocks;
+void draw_rock(const Rock& r){
+    glPushMatrix(); glTranslatef(r.p.x,r.p.y,r.p.z); glRotatef(r.seed*37,0.3f,1,0.2f);
+    Col brown{0.52f,0.40f,0.28f}, vein{0.95f,0.62f,0.20f};
+    loft({{-r.s,0.3},{-r.s*0.4,1.0},{r.s*0.3,0.85},{r.s,0.35}},r.s*0.8,r.s*0.7,brown,vein);
+    glPopMatrix();
+}
+
+struct Game {
+    Ship ship; Station station;
+    double t=0; int W=1366,H=768;
+    bool help=false, settings=false, external=false, quit=false;
+    std::string status="Request docking (N) within 7.5 km. F1 help.";
+    std::string target="Cinder Ring Station";
+    double mouse_x=0,mouse_y=0; bool mouse_captured=false;
+    Audio audio; bool audio_on=true;
+    float shake=0;
+    // traffic NPCs: simple orbiting ships
+    struct Npc{double a,r,h,sp;}; std::vector<Npc> npcs{{0,900,120,0.02},{2.4,1200,-80,0.015},{4.2,700,260,0.025}};
+};
+Game g;
+
+void project_setup(){
+    glViewport(0,0,g.W,g.H);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    double asp=double(g.W)/g.H, f=0.62; // ~62deg vertical-ish
+    glFrustum(-f*asp,f*asp,-f,f,0.5,30000);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+}
+// camera = ship orientation inverse; external pulls back
+void camera_setup(){
+    Quat q=g.ship.ori;
+    // rotation matrix from quat (inverse = transpose)
+    double w=q.w,x=-q.x,y=-q.y,z=-q.z;
+    double m[16]={1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w),0,
+                  2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w),0,
+                  2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y),0, 0,0,0,1};
+    // column-major for GL: transpose of row-major above
+    double cm[16]; for(int i=0;i<4;i++)for(int j=0;j<4;j++)cm[j*4+i]=m[i*4+j];
+    if(g.external) glTranslatef(0,-6,-42);
+    glMultMatrixd(cm);
+    Vec3 p=g.ship.pos;
+    glTranslatef(float(-p.x),float(-p.y),float(-p.z));
+}
+void draw_sky(){
+    // Directional sky: drawn relative to camera position, fixed directions.
+    glDisable(GL_DEPTH_TEST);
+    glPushMatrix();
+    Vec3 p=g.ship.pos; glTranslatef(float(p.x),float(p.y),float(p.z));
+    // stars deterministic
+    glPointSize(2); glBegin(GL_POINTS);
+    for(int i=0;i<900;i++){
+        unsigned h=i*2654435761u; double a=(h%6283)/1000.0, e=((h>>8)%3141)/1000.0-1.57;
+        Vec3 d{std::cos(e)*std::cos(a),std::sin(e),std::cos(e)*std::sin(a)};
+        float b=0.35f+((h>>16)%60)/100.0f; glColor3f(b,b,b*1.05f);
+        glVertex3f(d.x*9000,d.y*9000,d.z*9000);
+    }
+    glEnd();
+    // nebula fans
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    for(int k=0;k<3;k++){
+        Vec3 d=Vec3{-0.5+k*0.45,0.25-k*0.18,-0.8}.norm()*8500;
+        Col c=k==0?Col{0.10f,0.35f,0.40f}:k==1?Col{0.30f,0.16f,0.38f}:Col{0.38f,0.22f,0.10f};
+        for(int i=0;i<24;i++){ double a=i*6.28318/24,a2=(i+1)*6.28318/24;
+            glBegin(GL_TRIANGLES);
+            glColor4f(c.r,c.g,c.b,0.20f); glVertex3f(d.x,d.y,d.z);
+            glColor4f(c.r,c.g,c.b,0.0f);
+            glVertex3f(d.x+std::cos(a)*2600,d.y+std::sin(a)*1500,d.z);
+            glVertex3f(d.x+std::cos(a2)*2600,d.y+std::sin(a2)*1500,d.z);
+            glEnd(); }
+    }
+    // planet directional (banded disc) + sun
+    Vec3 pd=Vec3{-0.62,0.28,-0.73}.norm()*8200;
+    for(int band=0;band<7;band++){
+        double y0=-900+band*260, y1=y0+260;
+        double w0=std::sqrt(std::max(0.0,950*950-y0*y0)), w1=std::sqrt(std::max(0.0,950*950-y1*y1));
+        Col c=band%2?Col{0.20f,0.42f,0.62f}:Col{0.32f,0.55f,0.72f};
+        glColor4f(c.r,c.g,c.b,0.95f);
+        glBegin(GL_QUADS);
+        glVertex3f(pd.x-w0,pd.y+y0,pd.z);glVertex3f(pd.x+w0,pd.y+y0,pd.z);
+        glVertex3f(pd.x+w1,pd.y+y1,pd.z);glVertex3f(pd.x-w1,pd.y+y1,pd.z);
+        glEnd();
+    }
+    Vec3 sd=g_sun_dir*8600;
+    for(int i=0;i<24;i++){ double a=i*6.28318/24,a2=(i+1)*6.28318/24;
+        glBegin(GL_TRIANGLES);
+        glColor4f(1,0.85f,0.55f,0.95f); glVertex3f(sd.x,sd.y,sd.z);
+        glColor4f(1,0.6f,0.25f,0.0f);
+        glVertex3f(sd.x+std::cos(a)*900,sd.y+std::sin(a)*900,sd.z);
+        glVertex3f(sd.x+std::cos(a2)*900,sd.y+std::sin(a2)*900,sd.z);
+        glEnd(); }
+    glDisable(GL_BLEND);
+    glPopMatrix();
+    glEnable(GL_DEPTH_TEST);
+}
+void draw_world(){
+    draw_sky();
+    draw_station(g.station,g.t);
+    for(auto&r:g_rocks) draw_rock(r);
+    for(auto&n:g.npcs){
+        Vec3 p{std::cos(n.a+g.t*n.sp)*n.r,n.h,std::sin(n.a+g.t*n.sp)*n.r+600};
+        glPushMatrix(); glTranslatef(p.x,p.y,p.z); glRotatef(float(-(n.a+g.t*n.sp)*57.3),0,1,0);
+        draw_aster(g.t,false); glPopMatrix();
+    }
+    if(g.external){
+        glPushMatrix(); Vec3 p=g.ship.pos; glTranslatef(p.x,p.y,p.z);
+        Quat q=g.ship.ori; double ang=2*std::acos(std::clamp(q.w,-1.0,1.0))*57.2958;
+        double s=std::sqrt(std::max(1e-9,1-q.w*q.w));
+        if(ang>0.01) glRotatef(float(ang),float(q.x/s),float(q.y/s),float(q.z/s));
+        draw_aster(g.t,g.ship.gear); glPopMatrix();
+    }
+}
+// ---- HUD ----
+void hud_text(float x,float y,float sc,const std::string&s,Col c=pal::kHud){ setc(c); draw_text(x,y,sc,s); }
+void draw_hud(){
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0,g.W,g.H,0,-1,1);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    float cx=g.W/2.0f, cy=g.H/2.0f;
+    Ship& s=g.ship;
+    if(s.dock==DockState::Docked){
+        panel(cx-340,90,680,520);
+        hud_text(cx-300,120,3.2f,"DOCKED - CINDER RING",pal::kText);
+        hud_text(cx-300,175,1.6f,"Pad 7  -  Aster starter ship",pal::kMuted);
+        const char* rows[]={"REPAIR / REFUEL / RESTOCK   [1]","MARKET                      (Phase 3)",
+          "OUTFITTING                  (Phase 2)","SHIPYARD                    (Phase 2)",
+          "MISSIONS                    (Phase 3)","CARTOGRAPHICS               (Phase 4)","LAUNCH                      [U]"};
+        for(int i=0;i<7;i++){ panel(cx-300,215+i*48,600,38,0.6f);
+            hud_text(cx-280,225+i*48,1.7f,rows[i],i==0||i==6?pal::kHud:pal::kMuted); }
+        hud_text(cx-300,565,1.4f,g.status,pal::kTeal);
+        glDisable(GL_BLEND); return;
+    }
+    // canopy frame
+    setc(Col{0.10f,0.13f,0.17f},0.92f);
+    quad2(0,g.H-104,g.W,104); quad2(0,0,54,g.H); quad2(g.W-54,0,54,g.H);
+    setc(pal::kHudDim,0.8f); glLineWidth(2);
+    line2(54,g.H-104,g.W-54,g.H-104); line2(54,0,54,g.H); line2(g.W-54,0,g.W-54,g.H);
+    // reticle + mouse widget
+    setc(pal::kHud); glLineWidth(2);
+    glBegin(GL_LINE_LOOP);
+    for(int i=0;i<24;i++){double a=i*6.28318/24; glVertex2f(cx+std::cos(a)*16,cy+std::sin(a)*16);} glEnd();
+    line2(cx-30,cy,cx-18,cy); line2(cx+18,cy,cx+30,cy); line2(cx,cy-30,cx,cy-18); line2(cx,cy+18,cx,cy+30);
+    float mx=cx+float(g.mouse_x)*180, my=cy+float(g.mouse_y)*140;
+    setc(pal::kTeal); glBegin(GL_LINE_LOOP);
+    glVertex2f(mx,my-9);glVertex2f(mx+7,my+6);glVertex2f(mx-7,my+6); glEnd();
+    // compass: station direction dot
+    Vec3 to=(g.station.pos-s.pos).norm();
+    double fx=to.dot(s.right()), fy=to.dot(s.up()), fz=to.dot(s.forward());
+    setc(pal::kHudDim); glBegin(GL_LINE_LOOP);
+    for(int i=0;i<24;i++){double a=i*6.28318/24; glVertex2f(cx+std::cos(a)*34,cy-92+std::sin(a)*34);} glEnd();
+    setc(fz>0?pal::kGood:pal::kDanger);
+    quad2(cx+float(fx)*30-4,cy-92-float(fy)*30-4,8,8);
+    // radar disc bottom-center
+    float rx=cx, ry=g.H-72, rr=80;
+    setc(Col{0.05f,0.10f,0.12f},0.95f);
+    glBegin(GL_TRIANGLES);
+    for(int i=0;i<36;i++){double a=i*6.28318/36,a2=(i+1)*6.28318/36;
+        glVertex2f(rx,ry);glVertex2f(rx+std::cos(a)*rr,ry+std::sin(a)*rr*0.62f);
+        glVertex2f(rx+std::cos(a2)*rr,ry+std::sin(a2)*rr*0.62f);} glEnd();
+    setc(pal::kHudDim); glLineWidth(1);
+    for(float fr:{0.35f,0.7f,1.0f}){ glBegin(GL_LINE_LOOP);
+        for(int i=0;i<36;i++){double a=i*6.28318/36; glVertex2f(rx+std::cos(a)*rr*fr,ry+std::sin(a)*rr*0.62f*fr);} glEnd(); }
+    line2(rx-rr,ry,rx+rr,ry); line2(rx,ry-rr*0.62f,rx,ry+rr*0.62f);
+    auto blip=[&](Vec3 wp,Col c){
+        Vec3 d=wp-s.pos; double range=4000;
+        double bx=d.dot(s.right())/range, by=d.dot(s.forward())/range, bz=d.dot(s.up())/range;
+        double l=std::sqrt(bx*bx+by*by); if(l>1){bx/=l;by/=l;}
+        float px=rx+float(bx)*rr, py=ry-float(by)*rr*0.62f;
+        setc(c,0.7f); line2(px,py,px,py-float(std::clamp(bz,-1.0,1.0))*22);
+        setc(c); quad2(px-3,py-float(std::clamp(bz,-1.0,1.0))*22-3,6,6);
+    };
+    blip(g.station.pos,pal::kTeal);
+    for(auto&n:g.npcs) blip({std::cos(n.a+g.t*n.sp)*n.r,n.h,std::sin(n.a+g.t*n.sp)*n.r+600},pal::kGood);
+    for(size_t i=0;i<g_rocks.size()&&i<8;i++) blip(g_rocks[i].p,pal::kMuted);
+    setc(pal::kText); quad2(rx-2,ry-2,4,4);
+    hud_text(rx-24,ry+rr*0.62f+6,1.1f,"RADAR",pal::kMuted);
+    // speed + throttle/blue zone right of radar
+    float sx=cx+110, sy=g.H-150;
+    hud_text(sx,sy,1.5f,fmt("%.0f M/S",s.speed()),pal::kText);
+    // throttle bar vertical with blue zone
+    float bx=sx+10,by=sy+28,bh=86;
+    setc(Col{0.12f,0.16f,0.22f}); quad2(bx,by,16,bh);
+    setc(pal::kTeal,0.85f); quad2(bx,by+bh*(1-0.85f),16,bh*0.15f); // blue zone approx top-mid
+    float tp=float((s.throttle+1)/2);
+    setc(pal::kHud); quad2(bx-3,by+bh*(1-tp)-2,22,4);
+    hud_text(bx+24,by+30,1.2f,"THR",pal::kMuted);
+    hud_text(bx+24,by+52,1.2f,s.fa_on?"FA ON":"FA OFF",s.fa_on?pal::kGood:pal::kDanger);
+    if(s.boosting) hud_text(bx+24,by+74,1.3f,"BOOST",pal::kHud);
+    // heat left of radar
+    float hx=cx-190,hy=g.H-150;
+    hud_text(hx,hy,1.3f,"HEAT",pal::kMuted);
+    setc(Col{0.12f,0.16f,0.22f}); quad2(hx,hy+24,90,12);
+    setc(s.heat>0.8?pal::kDanger:pal::kHud); quad2(hx,hy+24,90*float(s.heat),12);
+    hud_text(hx,hy+46,1.2f,fmt("FUEL %.0f%%",s.fuel*100),pal::kMuted);
+    hud_text(hx,hy+68,1.2f,s.gear?"GEAR DOWN":"GEAR UP",s.gear?pal::kGood:pal::kMuted);
+    // right: ship status + pips
+    float px=g.W-300,py=g.H-300;
+    panel(px,py,240,170,0.72f);
+    hud_text(px+14,py+12,1.6f,"ASTER STARTER",pal::kText);
+    hud_text(px+14,py+38,1.3f,fmt("SHIELD %.0f%%",s.shield*100),pal::kTeal);
+    setc(Col{0.12f,0.16f,0.22f}); quad2(px+14,py+60,200,10);
+    setc(pal::kTeal); quad2(px+14,py+60,200*float(s.shield),10);
+    hud_text(px+14,py+78,1.3f,fmt("HULL %.0f%%",s.hull*100),pal::kHud);
+    const char* names[3]={"SYS","ENG","WEP"}; double pv[3]={s.pips.sys,s.pips.eng,s.pips.wep};
+    for(int i=0;i<3;i++){
+        float yy=py+104+i*22;
+        hud_text(px+14,yy,1.3f,names[i],pal::kMuted);
+        for(int k=0;k<4;k++){ setc(k<pv[i]?pal::kHud:Col{0.20f,0.24f,0.30f});
+            quad2(px+64+k*26,yy+2,20,10); }
+    }
+    // left: target panel
+    panel(70,g.H-300,270,150,0.72f);
+    hud_text(84,g.H-288,1.6f,"TARGET",pal::kMuted);
+    hud_text(84,g.H-262,1.7f,g.target,pal::kText);
+    double d=g.station.dist(s.pos);
+    hud_text(84,g.H-232,1.5f,d>1000?fmt("%.2f KM",d/1000):fmt("%.0f M",d),pal::kTeal);
+    const char* ds=s.dock==DockState::Granted?"DOCKING GRANTED - PAD 7":
+                   s.dock==DockState::Inside?"INSIDE - LAND ON PAD 7":
+                   s.dock==DockState::Denied?"DOCKING DENIED - TOO FAR":"NO DOCKING REQUEST";
+    hud_text(84,g.H-206,1.3f,ds,s.dock==DockState::Granted||s.dock==DockState::Inside?pal::kGood:pal::kMuted);
+    hud_text(84,g.H-182,1.2f,"N REQUEST DOCKING  T TARGET",pal::kMuted);
+    // comms/info top
+    panel(70,24,430,64,0.65f);
+    hud_text(84,34,1.3f,"COMMS",pal::kMuted);
+    hud_text(84,56,1.35f,g.status,pal::kTeal);
+    panel(g.W-430,24,360,64,0.65f);
+    hud_text(g.W-416,34,1.3f,"INFO",pal::kMuted);
+    hud_text(g.W-416,56,1.35f,s.dock==DockState::Inside?"LANDING GEAR G - TOUCH DOWN SLOW":
+             d<7500?"STATION IN DOCKING RANGE":"APPROACH STATION",pal::kHud);
+    if(g.help){
+        panel(cx-360,70,720,560,0.94f);
+        hud_text(cx-320,92,2.6f,"PERIGEE - CONTROLS (F1)",pal::kText);
+        const char* lines[]={
+         "Mouse          pitch / roll (weak yaw is sacred)",
+         "A / D          yaw left / right (slow, by design)",
+         "Q / E          strafe        R / F   up / down",
+         "W / S          throttle      X       zero throttle",
+         "Tab            boost         Z       flight assist on/off",
+         "Arrow keys     pips SYS/ENG/WEP (up/down SYS, l/r ENG/WEP)",
+         "G gear   N request docking   T target   V external view",
+         "F10 settings   F9 mute       Esc quit / release mouse",
+         "",
+         "Dock: N within 7.5km, green light right, thread the",
+         "mailslot, gear down, land slow on Pad 7 hologram.",
+         "Blue zone (40-70% throttle) = best turn rate."};
+        for(int i=0;i<12;i++) hud_text(cx-320,140+i*36,1.55f,lines[i],pal::kText);
+    }
+    if(g.settings){
+        panel(cx-280,140,560,380,0.94f);
+        hud_text(cx-240,165,2.4f,"SETTINGS (F10)",pal::kText);
+        hud_text(cx-240,220,1.6f,std::string("Audio: ")+(g.audio.muted?"MUTED (F9)":"ON (F9)"),pal::kText);
+        hud_text(cx-240,260,1.6f,fmt("Text size: %.0f%%  (+/-)",g_font_scale*100),pal::kText);
+        hud_text(cx-240,300,1.6f,"Mouse: pitch/roll widget, deadzone 6%",pal::kText);
+        hud_text(cx-240,340,1.6f,"Remapping: Phase 1 (Elite scheme fixed)",pal::kMuted);
+        hud_text(cx-240,380,1.6f,"Window: 1366x768 target, resizable",pal::kMuted);
+    }
+    glDisable(GL_BLEND);
+}
+void render(){
+    glClearColor(0.015f,0.025f,0.045f,1);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    project_setup(); glEnable(GL_DEPTH_TEST);
+    camera_setup(); draw_world();
+    draw_hud();
+}
+void setup_view(const std::string& v){
+    g.ship=Ship{}; g.t=12;
+    if(v=="station"){ g.ship.pos={500,180,1500}; }
+    else if(v=="mailslot"){ g.ship.pos={0,0,760}; g.ship.dock=DockState::Granted; g.status="Docking granted. Green light right."; }
+    else if(v=="pad"){ g.ship.pos={0,-30,230}; g.ship.ori=Quat::axis_angle({1,0,0},-0.55); g.ship.dock=DockState::Inside; g.ship.gear=true; g.status="Inside. Land on Pad 7."; }
+    else if(v=="external"){ g.external=true; g.ship.pos={0,0,900}; g.ship.throttle=0.55; }
+    else if(v=="docked"){ g.ship.dock=DockState::Docked; g.status="Welcome to Cinder Ring."; }
+    else if(v=="help"){ g.help=true; }
+    else if(v=="settings"){ g.settings=true; }
+    else if(v=="hud"){ g.ship.throttle=0.55; g.ship.pips.eng=3; g.ship.pips.wep=1; }
+    // cockpit default
+}
+bool write_ppm(const char* path){
+    std::vector<unsigned char> px(g.W*g.H*3);
+    glFinish(); glPixelStorei(GL_PACK_ALIGNMENT,1);
+    glReadPixels(0,0,g.W,g.H,GL_RGB,GL_UNSIGNED_BYTE,px.data());
+    FILE* f=std::fopen(path,"wb"); if(!f) return false;
+    std::fprintf(f,"P6\n%d %d\n255\n",g.W,g.H);
+    for(int y=g.H-1;y>=0;y--) std::fwrite(&px[y*g.W*3],1,g.W*3,f);
+    std::fclose(f); return true;
+}
+} // namespace
+int main(int argc,char** argv){
+    std::string shot,view="cockpit"; bool smoke=false;
+    for(int i=1;i<argc;i++){
+        if(!std::strcmp(argv[i],"--screenshot")&&i+1<argc) shot=argv[++i];
+        else if(!std::strcmp(argv[i],"--screenshot-view")&&i+1<argc) view=argv[++i];
+        else if(!std::strcmp(argv[i],"--width")&&i+1<argc) g.W=std::atoi(argv[++i]);
+        else if(!std::strcmp(argv[i],"--height")&&i+1<argc) g.H=std::atoi(argv[++i]);
+        else if(!std::strcmp(argv[i],"--smoke")) smoke=true;
+        else if(!std::strcmp(argv[i],"--no-audio")) g.audio_on=false;
+    }
+    // rocks belt offset from station
+    for(int i=0;i<26;i++){ unsigned h=i*40503u;
+        g_rocks.push_back({{1500.0+double(i%6)*260-650, double(int(h>>8)%600-300), -900.0+double(i/6)*420}, 26.0+double(h%40), i}); }
+    if(SDL_Init(SDL_INIT_VIDEO|(g.audio_on?SDL_INIT_AUDIO:0))!=0){ std::fprintf(stderr,"SDL: %s\n",SDL_GetError()); return 1; }
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1); SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,24);
+    SDL_Window* win=SDL_CreateWindow("PERIGEE (codename)",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,g.W,g.H,SDL_WINDOW_OPENGL|SDL_WINDOW_RESIZABLE);
+    if(!win){ std::fprintf(stderr,"window: %s\n",SDL_GetError()); return 1; }
+    SDL_GLContext ctx=SDL_GL_CreateContext(win); (void)ctx;
+    if(g.audio_on&&shot.empty()&&!smoke) g.audio.init();
+    setup_view(view);
+    if(!shot.empty()||smoke){
+        for(int i=0;i<5;i++){ g.t+=1.0/60; g.station.rot+=g.station.rot_rate/60; render(); }
+        if(!shot.empty()&&!write_ppm(shot.c_str())) return 1;
+        std::printf("perigee %s ok\n",smoke?"smoke":"screenshot");
+        return 0;
+    }
+    bool keys[512]={};
+    unsigned last=SDL_GetTicks();
+    while(!g.quit){
+        SDL_Event e;
+        while(SDL_PollEvent(&e)){
+            if(e.type==SDL_QUIT_EVENT) g.quit=true;
+            else if(e.type==SDL_KEYDOWN_EVENT){
+                int sc=e.key.scancode; if(sc<512) keys[sc]=true;
+                if(sc==SC_ESCAPE) g.quit=true;
+                else if(sc==SC_F1) g.help=!g.help;
+                else if(sc==58+9) g.settings=!g.settings; // F10
+                else if(sc==58+8){ g.audio.muted=!g.audio.muted; } // F9
+                else if(sc==SC_Z){ g.ship.fa_on=!g.ship.fa_on; g.status=g.ship.fa_on?"Flight assist ON":"Flight assist OFF"; g.audio.tone(g.ship.fa_on?660:440); }
+                else if(sc==SC_G){ g.ship.gear=!g.ship.gear; g.status=g.ship.gear?"Landing gear deployed":"Landing gear retracted"; g.audio.tone(520); }
+                else if(sc==SC_V){ g.external=!g.external; }
+                else if(sc==SC_X){ g.ship.throttle=0; }
+                else if(sc==SC_N){
+                    auto r=request_docking(g.ship,g.station);
+                    g.status=r==DockState::Granted?"Docking granted. Pad 7. Green light right.":"Docking denied: within 7.5 km required.";
+                    g.audio.tone(r==DockState::Granted?880:220);
+                }
+                else if(sc==SC_T){ g.target="Cinder Ring Station"; g.audio.tone(740); }
+                else if(sc==SC_UP) g.ship.pips.adjust(0,1);
+                else if(sc==SC_DOWN) g.ship.pips.adjust(0,-1);
+                else if(sc==SC_LEFT) g.ship.pips.adjust(1,1);
+                else if(sc==SC_RIGHT) g.ship.pips.adjust(2,1);
+                else if(sc==SC_U&&g.ship.dock==DockState::Docked){
+                    g.ship.dock=DockState::Inside; g.ship.pos={0,-60,180}; g.ship.vel={0,0,40};
+                    g.status="Launch. Exit through mailslot, green right.";
+                }
+                else if(sc==30){ // '1' repair/refuel docked
+                    if(g.ship.dock==DockState::Docked){ g.ship.hull=1;g.ship.shield=1;g.ship.fuel=1;g.ship.heat=0.1;g.status="Repaired, refuelled, restocked."; }
+                }
+            }
+            else if(e.type==SDL_KEYUP_EVENT){ int sc=e.key.scancode; if(sc<512) keys[sc]=false; }
+            else if(e.type==SDL_MOUSEMOTION_EVENT){
+                g.mouse_x=std::clamp((e.motion.x-g.W/2.0)/(g.W/2.0),-1.0,1.0);
+                g.mouse_y=std::clamp((e.motion.y-g.H/2.0)/(g.H/2.0),-1.0,1.0);
+                if(std::abs(g.mouse_x)<0.06) g.mouse_x=0;
+                if(std::abs(g.mouse_y)<0.06) g.mouse_y=0;
+            }
+        }
+        unsigned now=SDL_GetTicks(); double dt=std::min(0.05,(now-last)/1000.0); last=now;
+        if(dt<=0) dt=1.0/60;
+        g.t+=dt; g.station.rot+=g.station.rot_rate*dt;
+        if(g.ship.dock!=DockState::Docked){
+            Input in;
+            in.pitch=-g.mouse_y; in.roll=g.mouse_x;
+            in.yaw=(keys[SC_D]?1:0)-(keys[SC_A]?1:0);
+            in.strafe=(keys[SC_E]?1:0)-(keys[SC_Q]?1:0);
+            in.vertical=(keys[SC_R]?1:0)-(keys[SC_F]?1:0);
+            if(keys[SC_W]) g.ship.throttle=std::min(1.0,g.ship.throttle+dt*0.7);
+            if(keys[SC_S]) g.ship.throttle=std::max(-1.0,g.ship.throttle-dt*0.7);
+            in.boost=keys[SC_TAB];
+            Vec3 prev=g.ship.pos;
+            g.ship.step(dt,in);
+            update_dock_state(g.ship,g.station);
+            if(g.station.collides(g.ship.pos)){
+                g.ship.pos=prev; g.ship.vel=g.ship.vel*(-0.25); g.ship.hull=std::max(0.0,g.ship.hull-0.02);
+                g.status="Hull contact! Watch the mailslot frame."; g.audio.tone(140);
+            }
+            if(try_land(g.ship,g.station)){ g.status="Touchdown. Welcome to Cinder Ring."; g.audio.tone(990); }
+        }
+        g.audio.engine=float(0.25+0.75*std::abs(g.ship.throttle));
+        g.audio.boost=g.ship.boosting?1:0;
+        SDL_GetWindowSize(win,&g.W,&g.H);
+        render(); SDL_GL_SwapWindow(win);
+        SDL_Delay(8);
+    }
+    SDL_DestroyWindow(win); SDL_Quit();
+    return 0;
+}
