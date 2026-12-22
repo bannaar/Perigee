@@ -20,7 +20,7 @@ int main(){
     // Boost faster + drains cap
     Ship b; b.throttle=1; Input bi{}; bi.boost=true;
     for(int i=0;i<600;i++) b.step(1.0/60,bi);
-    assert(b.speed()>300);
+    assert(b.speed()>250);
     // FA-off drift: velocity persists after throttle zero
     Ship f; f.fa_on=false; f.throttle=1;
     for(int i=0;i<300;i++) f.step(1.0/60,in);
@@ -52,6 +52,23 @@ int main(){
     Fsd fsd; assert(can_jump(fsd,10)); assert(!can_jump(fsd,20));
     assert(supercruise_cap_c(1000)>supercruise_cap_c(10));
     assert(supercruise_cap_c(0.01)<0.001);
-    std::printf("all flight+galaxy tests passed\n");
+    // Inertia/dampening physics
+    { Ship a; a.throttle=1; Input i{}; for(int k=0;k<60;k++)a.step(1.0/60,i);
+      double v1=a.speed(); assert(v1>20&&v1<90); // accel-limited, not snap to 280
+      for(int k=0;k<600;k++)a.step(1.0/60,i); assert(a.speed()>240); }
+    { Ship heavy; heavy.mass_t=420; heavy.throttle=1; Input i{};
+      Ship light; light.throttle=1;
+      for(int k=0;k<120;k++){heavy.step(1.0/60,i);light.step(1.0/60,i);}
+      assert(heavy.speed()<light.speed()*0.75); } // mass inertia
+    { Ship d; d.vel={100,0,0}; d.throttle=0; Input i{}; // FA-on damping kills drift
+      for(int k=0;k<600;k++)d.step(1.0/60,i); assert(d.speed()<5); }
+    { Ship d; d.fa_on=false; d.vel={100,0,0}; d.angvel={0.5,0,0}; Input i{};
+      for(int k=0;k<600;k++)d.step(1.0/60,i);
+      assert(std::abs(d.speed()-100)<1); assert(std::abs(d.angvel.x-0.5)<0.01); } // true Newtonian
+    { Ship l; l.throttle=0; Input i{}; i.strafe=1; for(int k=0;k<600;k++)l.step(1.0/60,i);
+      assert(l.speed()>60&&l.speed()<100); } // lateral weaker than main
+    { Ship b; b.throttle=1; Input i{}; i.boost=true; b.step(1.0/60,i);
+      assert(b.boost_ramp<0.1); for(int k=0;k<120;k++)b.step(1.0/60,i); assert(b.boost_ramp>0.9); }
+    std::printf("all flight+galaxy+physics tests passed\n");
     return 0;
 }

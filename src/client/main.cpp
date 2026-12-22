@@ -1,4 +1,4 @@
-// PERIGEE v0.0.0.3 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.4 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -156,7 +156,7 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
-constexpr const char* kVersion="0.0.0.3";
+constexpr const char* kVersion="0.0.0.4";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;

@@ -10,3 +10,6 @@ Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, ext
 
 ## v0.0.0.3
 Galaxy sim: seeded 50-system bubble + deep-star function, FSD/supercruise math, galaxy map (M), hyperspace jump (J), determinism tests.
+
+## v0.0.0.4
+Flight physics: mass/inertia, angular dampening FA-on, true Newtonian FA-off, thruster accel hierarchy main62/lat30/vert25, boost spool inertia, damping/drift/boost tests.

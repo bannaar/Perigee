@@ -78,6 +78,8 @@ struct Ship {
     double fuel=1.0;             // fraction
     double shield=1.0, hull=1.0;
     double boost_cap=1.0;        // ENG capacitor fraction
+    double mass_t=42;            // tonnes, Aster starter; inertia scales response
+    double boost_ramp=0;         // boost inertia 0..1 spool
     bool boosting=false;
     DockState dock=DockState::Free;
     double dock_timer=0;
@@ -106,11 +108,23 @@ struct Ship {
         // Rotation: target rates, FA damps toward target; FA-off keeps momentum
         double tf=turn_factor()*(fa_on?1.0:1.25);
         Vec3 target{in.pitch*kPitchRate*tf, in.yaw*kYawRate*tf, in.roll*kRollRate*tf};
-        double blend = fa_on? std::min(1.0,dt*6.0) : std::min(1.0,dt*2.2);
-        angvel = angvel + (target-angvel)*blend;
-        if(!fa_on && std::abs(in.pitch)+std::abs(in.roll)+std::abs(in.yaw)<0.01){
-            // Newtonian: rates persist (tiny damping for sanity)
-            angvel=angvel*(1.0-dt*0.02);
+        // Angular inertia + dampening: FA-on critically damped toward target
+        // (time constant grows with mass), FA-off torque-limited, no damping.
+        double inertia = std::sqrt(mass_t/42.0);
+        if(fa_on){
+            double tau=0.16*inertia; // s
+            double k=1.0-std::exp(-dt/tau);
+            angvel = angvel + (target-angvel)*k;
+        } else {
+            double torque=2.6/inertia; // rad/s^2 max angular accel
+            // Only axes with input get torque; others persist (Newtonian)
+            Vec3 tgt{std::abs(in.pitch)>0.01?target.x:angvel.x,
+                     std::abs(in.yaw)>0.01?target.y:angvel.y,
+                     std::abs(in.roll)>0.01?target.z:angvel.z};
+            Vec3 delta=tgt-angvel;
+            double dl=delta.len(), maxd=torque*dt;
+            if(dl>1e-9) angvel = angvel + delta*(std::min(1.0,maxd/dl));
+            // no input => rates persist exactly (true Newtonian)
         }
         Quat dq = Quat::axis_angle({1,0,0},angvel.x*dt)
                 * Quat::axis_angle({0,1,0},angvel.y*dt)
@@ -119,20 +133,28 @@ struct Ship {
         // Boost
         boosting=false;
         if(in.boost && boost_cap>0.25 && throttle>0){
-            boosting=true; boost_cap-=dt*0.55; heat+=dt*0.10;
+            boosting=true; boost_cap-=dt*0.40; heat+=dt*0.10;
         }
         boost_cap=std::clamp(boost_cap+dt*(0.03+0.035*pips.eng),0.0,1.0);
-        // Thrust
-        double maxf = boosting? kBoostSpeed : kMaxSpeed*(0.75+0.125*pips.eng);
-        Vec3 desired = forward()*(throttle>=0? throttle*maxf : throttle*kMaxReverse)
-                     + right()*(in.strafe*70) + up()*(in.vertical*70);
+        // Thrust with inertia: accel curves main >> lateral > vertical.
+        // Boost spools with inertia instead of snapping.
+        boost_ramp = std::clamp(boost_ramp + (boosting? dt*2.2 : -dt*1.4), 0.0, 1.0);
+        double inertia2 = std::sqrt(mass_t/42.0);
+        double a_main=62.0/inertia2*(0.8+0.1*pips.eng)*(1.0+1.5*boost_ramp);
+        double a_lat=30.0/inertia2, a_vert=25.0/inertia2, a_rev=34.0/inertia2;
+        double maxf = kMaxSpeed*(0.75+0.125*pips.eng) + boost_ramp*(kBoostSpeed-kMaxSpeed);
         if(fa_on){
-            double accel = boosting? 2.2 : 1.1;
-            vel = vel + (desired-vel)*std::min(1.0,dt*accel);
+            // Velocity damping toward commanded velocity; lateral/vertical
+            // commanded speeds weaker than main (Elite thruster hierarchy).
+            Vec3 desired = forward()*(throttle>=0? throttle*maxf : throttle*kMaxReverse)
+                         + right()*(in.strafe*85) + up()*(in.vertical*72);
+            // accel-limited approach: cannot exceed thruster accel per axis mix
+            Vec3 dv=desired-vel; double dl=dv.len();
+            double amax=a_main*(boosting?1.6:1.0);
+            if(dl>1e-9) vel = vel + dv*(std::min(1.0,amax*dt/dl));
         } else {
-            // Newtonian thrust: accelerate along axes, no auto-brake
-            Vec3 thrust = forward()*(throttle*55*(boosting?2.4:1.0))
-                        + right()*(in.strafe*38) + up()*(in.vertical*38);
+            Vec3 thrust = forward()*((throttle>=0?throttle*a_main:throttle*a_rev))
+                        + right()*(in.strafe*a_lat) + up()*(in.vertical*a_vert);
             vel = vel + thrust*dt;
             if(vel.len()>kBoostSpeed*1.4) vel=vel.norm()*(kBoostSpeed*1.4);
         }
