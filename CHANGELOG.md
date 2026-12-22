@@ -25,3 +25,6 @@ Careers seed: credits/cargo, docked market/outfitting/shipyard/missions/cartogra
 
 ## v0.0.0.8
 System map (B), discovery honk (H) cartographics data, save/load F5/F8.
+
+## v0.0.0.9
+Title screen, engine trail, version display.

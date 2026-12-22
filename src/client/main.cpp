@@ -1,4 +1,4 @@
-// PERIGEE v0.0.0.8 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.9 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -157,12 +157,12 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
-constexpr const char* kVersion="0.0.0.8";
+constexpr const char* kVersion="0.0.0.9";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;
     bool help=false, settings=false, external=false, quit=false, galaxymap=false;
-    bool systemmap=false; std::vector<StarSystem> bubble=generate_bubble(); int cur_system=0, sel_system=1;
+    bool systemmap=false, title=false; std::vector<StarSystem> bubble=generate_bubble(); int cur_system=0, sel_system=1;
     std::string status="Request docking (N) within 7.5 km. F1 help.";
     std::string target="Cinder Ring Station";
     double mouse_x=0,mouse_y=0; bool mouse_captured=false;
@@ -271,6 +271,13 @@ void draw_world(){
         double s=std::sqrt(std::max(1e-9,1-q.w*q.w));
         if(ang>0.01) glRotatef(float(ang),float(q.x/s),float(q.y/s),float(q.z/s));
         draw_aster(g.t,g.ship.gear); glPopMatrix();
+        // engine trail ribbon
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+        Vec3 back=p-g.ship.forward()*(18+g.ship.speed()*0.08*(g.ship.boosting?2.2:1));
+        glBegin(GL_TRIANGLES); glColor4f(0.35f,0.7f,1,0.55f);
+        glVertex3f(p.x,p.y-1,p.z); glColor4f(0.35f,0.7f,1,0);
+        glVertex3f(back.x-2,back.y,back.z); glVertex3f(back.x+2,back.y,back.z); glEnd();
+        glDisable(GL_BLEND);
     }
 }
 // ---- HUD ----
@@ -414,6 +421,15 @@ void draw_hud(){
             for(int i=0;i<24;i++){double a=i*6.28318/24; glVertex2f(cx+float(g.escape_x)*220+std::cos(a)*36,cy+float(g.escape_y)*160+std::sin(a)*36);} glEnd();
         }
     }
+    if(g.title){
+        panel(cx-420,90,840,520,0.92f);
+        hud_text(cx-360,140,5.0f,"PERIGEE",pal::kText);
+        hud_text(cx-360,215,1.7f,"Internal codename - v"+std::string(kVersion),pal::kHud);
+        hud_text(cx-360,275,1.6f,"Cockpit flight - supercruise - galaxy bubble",pal::kTeal);
+        hud_text(cx-360,330,1.6f,"Click / Enter to fly    F1 controls    M galaxy map",pal::kText);
+        hud_text(cx-360,380,1.4f,"Gamepad supported. Weak yaw is sacred.",pal::kMuted);
+        glDisable(GL_BLEND); return;
+    }
     if(g.systemmap){
         panel(60,50,g.W-120,g.H-100,0.96f);
         auto&sys=g.bubble[g.cur_system];
@@ -510,6 +526,7 @@ void setup_view(const std::string& v){
     else if(v=="docked"){ g.ship.dock=DockState::Docked; g.status="Welcome to Cinder Ring."; }
     else if(v=="help"){ g.help=true; }
     else if(v=="settings"){ g.settings=true; }
+    else if(v=="title"){ g.title=true; }
     else if(v=="systemmap"){ g.systemmap=true; }
     else if(v=="combat"){ g.hardpoints=true; g.pirate_pos={120,40,700}; g.status="Pirate contact - Space fire"; }
     else if(v=="supercruise"){ g.travel=Game::Travel::Supercruise; g.sc_dist_ls=318; g.sc_speed_c=12.4; g.ship.throttle=0.7; }
@@ -547,7 +564,7 @@ int main(int argc,char** argv){
     SDL_GLContext ctx=SDL_GL_CreateContext(win); (void)ctx;
     if(g.audio_on&&shot.empty()&&!smoke) g.audio.init();
     if(shot.empty()&&!smoke&&g.pad.init()) g.status=std::string("Gamepad connected: ")+(g.pad.name?g.pad.name:"controller");
-    setup_view(view);
+    setup_view(view); if(shot.empty()&&!smoke&&view=="cockpit") g.title=true;
     if(!shot.empty()||smoke){
         for(int i=0;i<5;i++){ g.t+=1.0/60; g.station.rot+=g.station.rot_rate/60; render(); }
         if(!shot.empty()&&!write_ppm(shot.c_str())) return 1;
@@ -562,7 +579,8 @@ int main(int argc,char** argv){
             if(e.type==SDL_QUIT_EVENT) g.quit=true;
             else if(e.type==SDL_KEYDOWN_EVENT){
                 int sc=e.key.scancode; if(sc<512) keys[sc]=true;
-                if(sc==SC_ESCAPE) g.quit=true;
+                if(sc==SC_ESCAPE){ if(g.title) g.title=false; else g.quit=true; }
+                else if(sc==40) g.title=false; // Enter
                 else if(sc==SC_F1) g.help=!g.help;
                 else if(sc==58+9) g.settings=!g.settings; // F10
                 else if(sc==58+8){ g.audio.muted=!g.audio.muted; } // F9
