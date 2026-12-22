@@ -21,3 +21,7 @@ Design: DESIGN.md  Roadmap: ROADMAP.md  Harness: HARNESS.md
     ./run.sh
 Note: snapshot pushes do not carry executable bits; chmod once after clone.
 Also: git config core.fileMode false  (prevents chmod blocking pulls)
+
+
+## v0.0.0.2
+Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, external zoom, target cycling. (v0.0.0.1 = Phase 0.)

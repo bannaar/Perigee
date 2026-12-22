@@ -1,4 +1,4 @@
-// PERIGEE Phase 0 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.2 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -155,6 +155,7 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
+constexpr const char* kVersion="0.0.0.2";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;
@@ -163,7 +164,7 @@ struct Game {
     std::string target="Cinder Ring Station";
     double mouse_x=0,mouse_y=0; bool mouse_captured=false;
     Audio audio; bool audio_on=true;
-    float shake=0;
+    float shake=0; double ext_dist=42; int target_idx=0; double warn_t=0;
     // traffic NPCs: simple orbiting ships
     struct Npc{double a,r,h,sp;}; std::vector<Npc> npcs{{0,900,120,0.02},{2.4,1200,-80,0.015},{4.2,700,260,0.025}};
 };
@@ -172,7 +173,7 @@ Game g;
 void project_setup(){
     glViewport(0,0,g.W,g.H);
     glMatrixMode(GL_PROJECTION); glLoadIdentity();
-    double asp=double(g.W)/g.H, f=0.62; // ~62deg vertical-ish
+    double asp=double(g.W)/g.H, f=0.62+(g.ship.boosting?0.10:0); // ~62deg vertical-ish
     glFrustum(-f*asp,f*asp,-f,f,0.5,30000);
     glMatrixMode(GL_MODELVIEW); glLoadIdentity();
 }
@@ -186,7 +187,8 @@ void camera_setup(){
                   2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y),0, 0,0,0,1};
     // column-major for GL: transpose of row-major above
     double cm[16]; for(int i=0;i<4;i++)for(int j=0;j<4;j++)cm[j*4+i]=m[i*4+j];
-    if(g.external) glTranslatef(0,-6,-42);
+    if(g.external) glTranslatef(0,-6,-float(g.ext_dist));
+    if(g.shake>0) glTranslatef(float(std::sin(g.t*47)*0.12*g.shake),float(std::cos(g.t*53)*0.12*g.shake),0);
     glMultMatrixd(cm);
     Vec3 p=g.ship.pos;
     glTranslatef(float(-p.x),float(-p.y),float(-p.z));
@@ -376,6 +378,13 @@ void draw_hud(){
     hud_text(g.W-416,34,1.3f,"INFO",pal::kMuted);
     hud_text(g.W-416,56,1.35f,s.dock==DockState::Inside?"LANDING GEAR G - TOUCH DOWN SLOW":
              d<7500?"STATION IN DOCKING RANGE":"APPROACH STATION",pal::kHud);
+    hud_text(g.W-150,96,1.2f,std::string("v")+kVersion,pal::kMuted);
+    if(d<3000 && s.speed()>100) hud_text(cx-110,120,1.8f,"SPEEDING - 100 M/S LIMIT",pal::kDanger);
+    if(s.dock==DockState::Inside){
+        Vec3 dp=g.station.pad_pos-s.pos;
+        hud_text(cx-150,148,1.5f,fmt("PAD %.0f M",dp.len())+(s.gear?"  GEAR OK":"  GEAR UP - PRESS G"),s.gear?pal::kGood:pal::kDanger);
+        if(s.speed()>22) hud_text(cx-120,174,1.5f,"TOO FAST TO LAND",pal::kDanger);
+    }
     if(g.help){
         panel(cx-360,70,720,560,0.94f);
         hud_text(cx-320,92,2.6f,"PERIGEE - CONTROLS (F1)",pal::kText);
@@ -391,8 +400,9 @@ void draw_hud(){
          "",
          "Dock: N within 7.5km, green light right, thread the",
          "mailslot, gear down, land slow on Pad 7 hologram.",
-         "Blue zone (40-70% throttle) = best turn rate."};
-        for(int i=0;i<12;i++) hud_text(cx-320,140+i*36,1.55f,lines[i],pal::kText);
+         "Blue zone (40-70% throttle) = best turn rate.",
+         "Wheel: external zoom. Rotational correction in bay."};
+        for(int i=0;i<13;i++) hud_text(cx-320,140+i*36,1.55f,lines[i],pal::kText);
     }
     if(g.settings){
         panel(cx-280,140,560,380,0.94f);
@@ -481,7 +491,9 @@ int main(int argc,char** argv){
                     g.status=r==DockState::Granted?"Docking granted. Pad 7. Green light right.":"Docking denied: within 7.5 km required.";
                     g.audio.tone(r==DockState::Granted?880:220);
                 }
-                else if(sc==SC_T){ g.target="Cinder Ring Station"; g.audio.tone(740); }
+                else if(sc==SC_T){ g.target_idx=(g.target_idx+1)%4;
+                    g.target=g.target_idx==0?"Cinder Ring Station":"Traffic Contact "+std::to_string(g.target_idx);
+                    g.audio.tone(740); }
                 else if(sc==SC_UP) g.ship.pips.adjust(0,1);
                 else if(sc==SC_DOWN) g.ship.pips.adjust(0,-1);
                 else if(sc==SC_LEFT) g.ship.pips.adjust(1,1);
@@ -495,6 +507,7 @@ int main(int argc,char** argv){
                 }
             }
             else if(e.type==SDL_KEYUP_EVENT){ int sc=e.key.scancode; if(sc<512) keys[sc]=false; }
+            else if(e.type==SDL_MOUSEWHEEL_EVENT){ g.ext_dist=std::clamp(g.ext_dist-e.wheel.y*6,18.0,140.0); }
             else if(e.type==SDL_MOUSEMOTION_EVENT){
                 g.mouse_x=std::clamp((e.motion.x-g.W/2.0)/(g.W/2.0),-1.0,1.0);
                 g.mouse_y=std::clamp((e.motion.y-g.H/2.0)/(g.H/2.0),-1.0,1.0);
@@ -516,6 +529,13 @@ int main(int argc,char** argv){
             in.boost=keys[SC_TAB];
             Vec3 prev=g.ship.pos;
             g.ship.step(dt,in);
+            if(g.station.inside_bay(g.ship.pos)){
+                // Rotational correction: station spin gently carries ship
+                g.ship.angvel.z += (g.station.rot_rate-g.ship.angvel.z)*std::min(1.0,dt*1.5);
+                Vec3 tang{-g.ship.pos.y,g.ship.pos.x,0};
+                if(tang.len()>1) g.ship.vel=g.ship.vel+tang.norm()*(g.station.rot_rate*dt*8);
+            }
+            if(g.ship.boosting) g.shake=std::min(1.0f,g.shake+float(dt)*3); else g.shake=std::max(0.0f,g.shake-float(dt)*2);
             update_dock_state(g.ship,g.station);
             if(g.station.collides(g.ship.pos)){
                 g.ship.pos=prev; g.ship.vel=g.ship.vel*(-0.25); g.ship.hull=std::max(0.0,g.ship.hull-0.02);

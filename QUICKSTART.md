@@ -12,3 +12,7 @@ You start in the cockpit 1.8 km from Cinder Ring Station.
 Keys: A/D yaw (weak, sacred), Q/E strafe, R/F up/down, Tab boost, Z FA,
 arrows pips, X zero throttle, V external, F1 help, F10 settings, Esc quit.
 Then: ./scripts/elitebook_harness.sh  and tell Beacon the uploaded branch.
+
+
+## v0.0.0.2
+Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, external zoom, target cycling. (v0.0.0.1 = Phase 0.)

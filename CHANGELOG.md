@@ -3,3 +3,7 @@
 Cockpit/HUD/flight/docking kickoff: weak-yaw 6DOF, FA on/off, boost, pips,
 radar disc, Aster starter, rotating station + mailslot + Pad 7, docked shell,
 directional sky, traffic/rocks, procedural audio, harness with lean upload.
+
+
+## v0.0.0.2
+Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, external zoom, target cycling. (v0.0.0.1 = Phase 0.)
