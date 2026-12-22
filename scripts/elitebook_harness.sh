@@ -99,7 +99,7 @@ fi
 
 # ---------- screenshots ----------
 # Every --screenshot-view the client supports (src/client/main.cpp).
-ALL_VIEWS="cockpit hud station mailslot pad external docked help settings galaxymap supercruise"
+ALL_VIEWS="cockpit hud station mailslot pad external docked help settings galaxymap supercruise combat"
 KEY_VIEWS="cockpit mailslot external help"
 if [ "$QUICK" -eq 1 ]; then VIEWS=$KEY_VIEWS; SIZES="1366 768"; else VIEWS=$ALL_VIEWS; SIZES="1366 768
 1024 600"; fi

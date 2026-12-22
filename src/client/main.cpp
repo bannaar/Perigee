@@ -1,4 +1,4 @@
-// PERIGEE v0.0.0.6 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.7 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -157,7 +157,7 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
-constexpr const char* kVersion="0.0.0.6";
+constexpr const char* kVersion="0.0.0.7";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;
@@ -170,6 +170,10 @@ struct Game {
     enum class Travel{Normal,Charging,Supercruise,Interdicted} travel=Travel::Normal;
     double charge_t=0, sc_dist_ls=420, sc_speed_c=0; std::string sc_dest="Cinder Ring Station";
     double escape_x=0,escape_y=0,interdict_t=0; int sc_dest_idx=0;
+    long credits=10000; int cargo_ore=0, cargo_cap=8; long data_value=2500;
+    int mission_state=0; //0 none 1 accepted delivery 2 done
+    double pirate_hp=1, pirate_shield=1; Vec3 pirate_pos{900,140,500}; bool pirate_alive=true;
+    double fire_cd=0; std::string ship_name="ASTER STARTER"; int fsd_grade=1;
     float shake=0; double ext_dist=42; int target_idx=0; double warn_t=0;
     // traffic NPCs: simple orbiting ships
     struct Npc{double a,r,h,sp;}; std::vector<Npc> npcs{{0,900,120,0.02},{2.4,1200,-80,0.015},{4.2,700,260,0.025}};
@@ -259,6 +263,8 @@ void draw_world(){
         glPushMatrix(); glTranslatef(p.x,p.y,p.z); glRotatef(float(-(n.a+g.t*n.sp)*57.3),0,1,0);
         draw_aster(g.t,false); glPopMatrix();
     }
+    if(g.pirate_alive){ glPushMatrix(); glTranslatef(g.pirate_pos.x,g.pirate_pos.y,g.pirate_pos.z);
+        glRotatef(float(g.t*20),0,1,0); draw_aster(g.t,false); glPopMatrix(); }
     if(g.external){
         glPushMatrix(); Vec3 p=g.ship.pos; glTranslatef(p.x,p.y,p.z);
         Quat q=g.ship.ori; double ang=2*std::acos(std::clamp(q.w,-1.0,1.0))*57.2958;
@@ -277,11 +283,15 @@ void draw_hud(){
     Ship& s=g.ship;
     if(s.dock==DockState::Docked){
         panel(cx-340,90,680,520);
-        hud_text(cx-300,120,3.2f,"DOCKED - CINDER RING",pal::kText);
+        hud_text(cx-300,120,3.2f,"DOCKED - "+g.bubble[g.cur_system].station,pal::kText);
         hud_text(cx-300,175,1.6f,"Pad 7  -  Aster starter ship",pal::kMuted);
-        const char* rows[]={"REPAIR / REFUEL / RESTOCK   [1]","MARKET                      (Phase 3)",
-          "OUTFITTING                  (Phase 2)","SHIPYARD                    (Phase 2)",
-          "MISSIONS                    (Phase 3)","CARTOGRAPHICS               (Phase 4)","LAUNCH                      [U]"};
+        std::string r0="REPAIR / REFUEL / RESTOCK   [1]  "+std::to_string(g.credits)+" CR";
+        std::string r1="MARKET sell ore ("+std::to_string(g.cargo_ore)+"t)        [2]";
+        std::string r2="OUTFITTING FSD grade "+std::to_string(g.fsd_grade)+" upgrade  [3] 8000CR";
+        std::string r3="SHIPYARD Aster Raptor 42000CR [4]";
+        std::string r4=g.mission_state==1?"MISSION deliver data - complete [5]":"MISSIONS delivery 6500CR       [5]";
+        std::string r5="CARTOGRAPHICS sell "+std::to_string(g.data_value)+"CR      [6]";
+        const char* rows[]={r0.c_str(),r1.c_str(),r2.c_str(),r3.c_str(),r4.c_str(),r5.c_str(),"LAUNCH                      [U]"};
         for(int i=0;i<7;i++){ panel(cx-300,215+i*48,600,38,0.6f);
             hud_text(cx-280,225+i*48,1.7f,rows[i],i==0||i==6?pal::kHud:pal::kMuted); }
         hud_text(cx-300,565,1.4f,g.status,pal::kTeal);
@@ -356,11 +366,11 @@ void draw_hud(){
     // right: ship status + pips
     float px=g.W-300,py=g.H-300;
     panel(px,py,240,170,0.72f);
-    hud_text(px+14,py+12,1.6f,"ASTER STARTER",pal::kText);
+    hud_text(px+14,py+12,1.6f,g.ship_name,pal::kText);
     hud_text(px+14,py+38,1.3f,fmt("SHIELD %.0f%%",s.shield*100),pal::kTeal);
     setc(Col{0.12f,0.16f,0.22f}); quad2(px+14,py+60,200,10);
     setc(pal::kTeal); quad2(px+14,py+60,200*float(s.shield),10);
-    hud_text(px+14,py+78,1.3f,fmt("HULL %.0f%%",s.hull*100),pal::kHud);
+    hud_text(px+14,py+78,1.3f,fmt("HULL %.0f%%",s.hull*100)+"  "+std::to_string(g.credits)+"CR ORE "+std::to_string(g.cargo_ore),pal::kHud);
     const char* names[3]={"SYS","ENG","WEP"}; double pv[3]={s.pips.sys,s.pips.eng,s.pips.wep};
     for(int i=0;i<3;i++){
         float yy=py+104+i*22;
@@ -481,6 +491,7 @@ void setup_view(const std::string& v){
     else if(v=="docked"){ g.ship.dock=DockState::Docked; g.status="Welcome to Cinder Ring."; }
     else if(v=="help"){ g.help=true; }
     else if(v=="settings"){ g.settings=true; }
+    else if(v=="combat"){ g.hardpoints=true; g.pirate_pos={120,40,700}; g.status="Pirate contact - Space fire"; }
     else if(v=="supercruise"){ g.travel=Game::Travel::Supercruise; g.sc_dist_ls=318; g.sc_speed_c=12.4; g.ship.throttle=0.7; }
     else if(v=="galaxymap"){ g.galaxymap=true; }
     else if(v=="hud"){ g.ship.throttle=0.55; g.ship.pips.eng=3; g.ship.pips.wep=1; }
@@ -579,6 +590,14 @@ int main(int argc,char** argv){
                     g.ship.dock=DockState::Inside; g.ship.pos={0,-60,180}; g.ship.vel={0,0,40};
                     g.status="Launch. Exit through mailslot, green right.";
                 }
+                else if(sc>=31&&sc<=35&&g.ship.dock==DockState::Docked){
+                    if(sc==31){ long pay=g.cargo_ore*420; g.credits+=pay; g.status="Sold ore for "+std::to_string(pay)+" CR"; g.cargo_ore=0; }
+                    if(sc==32){ if(g.credits>=8000&&g.fsd_grade<3){g.credits-=8000;g.fsd_grade++;g.status="FSD upgraded grade "+std::to_string(g.fsd_grade);} else g.status="Cannot upgrade FSD"; }
+                    if(sc==33){ if(g.credits>=42000){g.credits-=42000;g.ship_name="ASTER RAPTOR";g.ship.mass_t=38;g.status="Raptor purchased and boarded";} else g.status="Raptor needs 42000 CR"; }
+                    if(sc==34){ if(g.mission_state==0){g.mission_state=1;g.status="Mission accepted: deliver data, return and complete";} else if(g.mission_state==1){g.mission_state=2;g.credits+=6500;g.status="Mission complete +6500 CR";} }
+                    if(sc==35){ g.credits+=g.data_value; g.status="Cartographics sold +"+std::to_string(g.data_value)+" CR"; g.data_value=0; }
+                    g.audio.tone(880);
+                }
                 else if(sc==30){ // '1' repair/refuel docked
                     if(g.ship.dock==DockState::Docked){ g.ship.hull=1;g.ship.shield=1;g.ship.fuel=1;g.ship.heat=0.1;g.status="Repaired, refuelled, restocked."; }
                 }
@@ -650,6 +669,25 @@ int main(int argc,char** argv){
                 if(edge(ps.dpad_right,g.pad_prev.dpad_right)) g.ship.pips.adjust(2,1);
                 g.pad_prev=ps;
             }
+            g.fire_cd-=dt;
+            if(keys[SC_SPACE]&&g.hardpoints&&g.fire_cd<=0){
+                g.fire_cd=0.28; g.audio.tone(1400);
+                double pd=(g.pirate_pos-g.ship.pos).len();
+                if(g.pirate_alive&&pd<2600&&g.ship.forward().dot((g.pirate_pos-g.ship.pos).norm())>0.92){
+                    if(g.pirate_shield>0) g.pirate_shield=std::max(0.0,g.pirate_shield-0.16);
+                    else g.pirate_hp=std::max(0.0,g.pirate_hp-0.12);
+                    g.status="Hit pirate - shield "+std::to_string(int(g.pirate_shield*100))+"% hull "+std::to_string(int(g.pirate_hp*100))+"%";
+                    if(g.pirate_hp<=0){ g.pirate_alive=false; g.credits+=8500; g.status="Pirate destroyed. Bounty +8500 CR"; }
+                } else if(!g_rocks.empty()&&(g_rocks[0].p-g.ship.pos).len()<900){
+                    if(g.cargo_ore<g.cargo_cap){ g.cargo_ore++; g.status="Mining: ferrite ore "+std::to_string(g.cargo_ore)+"/"+std::to_string(g.cargo_cap); }
+                    else g.status="Cargo hold full";
+                }
+            }
+            // pirate AI: approach + fire
+            if(g.pirate_alive){ Vec3 to=g.ship.pos-g.pirate_pos; double pd=to.len();
+                if(pd>420) g.pirate_pos=g.pirate_pos+to.norm()*(dt*95);
+                if(pd<1500&&std::fmod(g.t,1.7)<dt){ if(g.ship.shield>0)g.ship.shield=std::max(0.0,g.ship.shield-0.04*(2-g.ship.pips.sys)*0.5);
+                    else g.ship.hull=std::max(0.0,g.ship.hull-0.03); g.status="Under fire! Pips to SYS, boost away or fight."; g.audio.tone(200); } }
             Vec3 prev=g.ship.pos;
             g.ship.step(dt,in);
             if(g.station.inside_bay(g.ship.pos)){

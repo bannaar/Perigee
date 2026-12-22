@@ -19,3 +19,6 @@ Controls audit vs Elite + gamepad support (sticks/triggers/buttons/dpad pips, de
 
 ## v0.0.0.6
 Supercruise: J FSD charge/drop, Y destinations, gravity-well speed cap, ETA, interdiction escape-vector event, safe disengage.
+
+## v0.0.0.7
+Careers seed: credits/cargo, docked market/outfitting/shipyard/missions/cartographics, hardpoint weapons vs pirate AI + bounty, mining laser yield.
