@@ -7,3 +7,6 @@ directional sky, traffic/rocks, procedural audio, harness with lean upload.
 
 ## v0.0.0.2
 Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, external zoom, target cycling. (v0.0.0.1 = Phase 0.)
+
+## v0.0.0.3
+Galaxy sim: seeded 50-system bubble + deep-star function, FSD/supercruise math, galaxy map (M), hyperspace jump (J), determinism tests.

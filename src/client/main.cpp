@@ -1,4 +1,4 @@
-// PERIGEE v0.0.0.2 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.3 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "../sim/flight.h"
+#include "../sim/galaxy.h"
 #include "platform.h"
 
 using namespace perigee;
@@ -155,11 +156,12 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
-constexpr const char* kVersion="0.0.0.2";
+constexpr const char* kVersion="0.0.0.3";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;
-    bool help=false, settings=false, external=false, quit=false;
+    bool help=false, settings=false, external=false, quit=false, galaxymap=false;
+    std::vector<StarSystem> bubble=generate_bubble(); int cur_system=0, sel_system=1;
     std::string status="Request docking (N) within 7.5 km. F1 help.";
     std::string target="Cinder Ring Station";
     double mouse_x=0,mouse_y=0; bool mouse_captured=false;
@@ -385,6 +387,33 @@ void draw_hud(){
         hud_text(cx-150,148,1.5f,fmt("PAD %.0f M",dp.len())+(s.gear?"  GEAR OK":"  GEAR UP - PRESS G"),s.gear?pal::kGood:pal::kDanger);
         if(s.speed()>22) hud_text(cx-120,174,1.5f,"TOO FAST TO LAND",pal::kDanger);
     }
+    if(g.galaxymap){
+        panel(60,50,g.W-120,g.H-100,0.96f);
+        hud_text(90,72,2.6f,"GALAXY MAP - HUMAN BUBBLE (50 SYSTEMS)",pal::kText);
+        hud_text(90,108,1.3f,"Click system to select. J jump (FSD 12 LY). M close. Deep: billions procedural.",pal::kMuted);
+        float mx0=110,my0=150,mw=g.W-560,mh=g.H-260;
+        for(auto&sys:g.bubble){
+            float px=mx0+float((sys.x+45)/90)*mw, py=my0+float((sys.z+45)/90)*mh;
+            Col c=sys.id==g.cur_system?pal::kGood:sys.id==g.sel_system?pal::kHud:sys.inhabited?pal::kTeal:pal::kMuted;
+            double dd=sys.dist(g.bubble[g.cur_system]);
+            if(sys.id!=g.cur_system && dd<=12){ setc(pal::kHudDim,0.35f);
+                float cx0=mx0+float((g.bubble[g.cur_system].x+45)/90)*mw, cy0=my0+float((g.bubble[g.cur_system].z+45)/90)*mh;
+                line2(cx0,cy0,px,py); }
+            setc(c); quad2(px-3,py-3,6,6);
+            if(sys.id==g.cur_system||sys.id==g.sel_system||sys.population>3000000)
+                hud_text(px+7,py-6,1.05f,sys.name,c);
+        }
+        auto&sel=g.bubble[g.sel_system]; float ix=g.W-430;
+        panel(ix,150,340,360,0.9f);
+        hud_text(ix+16,166,2.0f,sel.name,pal::kText);
+        hud_text(ix+16,202,1.4f,std::string("Star class ")+sel.star_class+"  Planets "+std::to_string(sel.planets),pal::kMuted);
+        hud_text(ix+16,232,1.4f,sel.inhabited?sel.economy+" - "+sel.faction:"Uninhabited",pal::kTeal);
+        hud_text(ix+16,262,1.4f,sel.has_station?sel.station:"No station",pal::kText);
+        hud_text(ix+16,292,1.4f,fmt("Distance %.1f LY",sel.dist(g.bubble[g.cur_system])),pal::kHud);
+        hud_text(ix+16,322,1.4f,fmt("Security %.0f%%",sel.security*100),pal::kMuted);
+        hud_text(ix+16,352,1.4f,sel.dist(g.bubble[g.cur_system])<=12?"IN FSD RANGE - J TO JUMP":"OUT OF FSD RANGE (12 LY)",sel.dist(g.bubble[g.cur_system])<=12?pal::kGood:pal::kDanger);
+        glDisable(GL_BLEND); return;
+    }
     if(g.help){
         panel(cx-360,70,720,560,0.94f);
         hud_text(cx-320,92,2.6f,"PERIGEE - CONTROLS (F1)",pal::kText);
@@ -431,6 +460,7 @@ void setup_view(const std::string& v){
     else if(v=="docked"){ g.ship.dock=DockState::Docked; g.status="Welcome to Cinder Ring."; }
     else if(v=="help"){ g.help=true; }
     else if(v=="settings"){ g.settings=true; }
+    else if(v=="galaxymap"){ g.galaxymap=true; }
     else if(v=="hud"){ g.ship.throttle=0.55; g.ship.pips.eng=3; g.ship.pips.wep=1; }
     // cockpit default
 }
@@ -485,6 +515,21 @@ int main(int argc,char** argv){
                 else if(sc==SC_Z){ g.ship.fa_on=!g.ship.fa_on; g.status=g.ship.fa_on?"Flight assist ON":"Flight assist OFF"; g.audio.tone(g.ship.fa_on?660:440); }
                 else if(sc==SC_G){ g.ship.gear=!g.ship.gear; g.status=g.ship.gear?"Landing gear deployed":"Landing gear retracted"; g.audio.tone(520); }
                 else if(sc==SC_V){ g.external=!g.external; }
+                else if(sc==SC_M){ g.galaxymap=!g.galaxymap; }
+                else if(sc==SC_J){
+                    double dd=g.bubble[g.sel_system].dist(g.bubble[g.cur_system]);
+                    Fsd fsd; fsd.fuel=g.ship.fuel;
+                    if(g.galaxymap && can_jump(fsd,dd)){
+                        g.ship.fuel-=jump_fuel_cost(fsd,dd); g.cur_system=g.sel_system;
+                        g.target=g.bubble[g.cur_system].station.empty()?"No station":g.bubble[g.cur_system].station;
+                        g.status="Hyperspace jump complete: "+g.bubble[g.cur_system].name;
+                        g.ship.pos={0,0,1800}; g.ship.vel={0,0,0}; g.galaxymap=false; g.audio.tone(330);
+                    } else { // cycle selection to next in-range system
+                        for(int k=1;k<=50;k++){ int cand=(g.sel_system+k)%50;
+                            if(g.bubble[cand].dist(g.bubble[g.cur_system])<=12){ g.sel_system=cand; break; } }
+                        g.status="Jump target: "+g.bubble[g.sel_system].name+" (M map, J jump)";
+                    }
+                }
                 else if(sc==SC_X){ g.ship.throttle=0; }
                 else if(sc==SC_N){
                     auto r=request_docking(g.ship,g.station);
@@ -507,6 +552,12 @@ int main(int argc,char** argv){
                 }
             }
             else if(e.type==SDL_KEYUP_EVENT){ int sc=e.key.scancode; if(sc<512) keys[sc]=false; }
+            else if(e.type==0x401 && g.galaxymap){ // mouse button down
+                float mx0=110,my0=150,mw=g.W-560,mh=g.H-260; double best=1e9;
+                for(auto&sys:g.bubble){ float px=mx0+float((sys.x+45)/90)*mw, py=my0+float((sys.z+45)/90)*mh;
+                    double dd=(px-e.button.x)*(px-e.button.x)+(py-e.button.y)*(py-e.button.y);
+                    if(dd<best){best=dd; g.sel_system=sys.id;} }
+            }
             else if(e.type==SDL_MOUSEWHEEL_EVENT){ g.ext_dist=std::clamp(g.ext_dist-e.wheel.y*6,18.0,140.0); }
             else if(e.type==SDL_MOUSEMOTION_EVENT){
                 g.mouse_x=std::clamp((e.motion.x-g.W/2.0)/(g.W/2.0),-1.0,1.0);
