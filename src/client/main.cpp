@@ -1,4 +1,4 @@
-// PERIGEE v0.0.0.4 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.5 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -13,6 +13,7 @@
 #include "../sim/flight.h"
 #include "../sim/galaxy.h"
 #include "platform.h"
+#include "gamepad.h"
 
 using namespace perigee;
 namespace {
@@ -156,7 +157,7 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
-constexpr const char* kVersion="0.0.0.4";
+constexpr const char* kVersion="0.0.0.5";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;
@@ -165,7 +166,7 @@ struct Game {
     std::string status="Request docking (N) within 7.5 km. F1 help.";
     std::string target="Cinder Ring Station";
     double mouse_x=0,mouse_y=0; bool mouse_captured=false;
-    Audio audio; bool audio_on=true;
+    Audio audio; bool audio_on=true; Gamepad pad; PadState pad_prev; bool hardpoints=false, lights=false, scoop=false;
     float shake=0; double ext_dist=42; int target_idx=0; double warn_t=0;
     // traffic NPCs: simple orbiting ships
     struct Npc{double a,r,h,sp;}; std::vector<Npc> npcs{{0,900,120,0.02},{2.4,1200,-80,0.015},{4.2,700,260,0.025}};
@@ -338,6 +339,9 @@ void draw_hud(){
     setc(pal::kHud); quad2(bx-3,by+bh*(1-tp)-2,22,4);
     hud_text(bx+24,by+30,1.2f,"THR",pal::kMuted);
     hud_text(bx+24,by+52,1.2f,s.fa_on?"FA ON":"FA OFF",s.fa_on?pal::kGood:pal::kDanger);
+    if(g.hardpoints) hud_text(bx+24,by+96,1.2f,"HARDPOINTS",pal::kDanger);
+    if(g.lights) hud_text(cx-190,g.H-60,1.2f,"LIGHTS",pal::kHud);
+    if(g.scoop) hud_text(cx-190,g.H-38,1.2f,"SCOOP",pal::kTeal);
     if(s.boosting) hud_text(bx+24,by+74,1.3f,"BOOST",pal::kHud);
     // heat left of radar
     float hx=cx-190,hy=g.H-150;
@@ -415,7 +419,7 @@ void draw_hud(){
         glDisable(GL_BLEND); return;
     }
     if(g.help){
-        panel(cx-360,70,720,560,0.94f);
+        panel(cx-360,50,720,620,0.94f);
         hud_text(cx-320,92,2.6f,"PERIGEE - CONTROLS (F1)",pal::kText);
         const char* lines[]={
          "Mouse          pitch / roll (weak yaw is sacred)",
@@ -430,8 +434,11 @@ void draw_hud(){
          "Dock: N within 7.5km, green light right, thread the",
          "mailslot, gear down, land slow on Pad 7 hologram.",
          "Blue zone (40-70% throttle) = best turn rate.",
-         "Wheel: external zoom. Rotational correction in bay."};
-        for(int i=0;i<13;i++) hud_text(cx-320,140+i*36,1.55f,lines[i],pal::kText);
+         "Wheel: external zoom. Rotational correction in bay.",
+         "U hardpoints  L lights  Home cargo scoop  M galaxy map  J jump",
+         "Gamepad: sticks fly, triggers throttle, A boost B FA X target",
+         "         Y gear, bumpers strafe, dpad pips, start help."};
+        for(int i=0;i<16;i++) hud_text(cx-320,140+i*36,1.55f,lines[i],pal::kText);
     }
     if(g.settings){
         panel(cx-280,140,560,380,0.94f);
@@ -441,6 +448,7 @@ void draw_hud(){
         hud_text(cx-240,300,1.6f,"Mouse: pitch/roll widget, deadzone 6%",pal::kText);
         hud_text(cx-240,340,1.6f,"Remapping: Phase 1 (Elite scheme fixed)",pal::kMuted);
         hud_text(cx-240,380,1.6f,"Window: 1366x768 target, resizable",pal::kMuted);
+        hud_text(cx-240,420,1.6f,g.pad.connected()?std::string("Gamepad: ")+(g.pad.name?g.pad.name:"connected"):"Gamepad: none detected (plug in, restart)",pal::kText);
     }
     glDisable(GL_BLEND);
 }
@@ -487,12 +495,13 @@ int main(int argc,char** argv){
     // rocks belt offset from station
     for(int i=0;i<26;i++){ unsigned h=i*40503u;
         g_rocks.push_back({{1500.0+double(i%6)*260-650, double(int(h>>8)%600-300), -900.0+double(i/6)*420}, 26.0+double(h%40), i}); }
-    if(SDL_Init(SDL_INIT_VIDEO|(g.audio_on?SDL_INIT_AUDIO:0))!=0){ std::fprintf(stderr,"SDL: %s\n",SDL_GetError()); return 1; }
+    if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER_PG|(g.audio_on?SDL_INIT_AUDIO:0))!=0){ std::fprintf(stderr,"SDL: %s\n",SDL_GetError()); return 1; }
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER,1); SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,24);
     SDL_Window* win=SDL_CreateWindow("PERIGEE (codename)",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,g.W,g.H,SDL_WINDOW_OPENGL|SDL_WINDOW_RESIZABLE);
     if(!win){ std::fprintf(stderr,"window: %s\n",SDL_GetError()); return 1; }
     SDL_GLContext ctx=SDL_GL_CreateContext(win); (void)ctx;
     if(g.audio_on&&shot.empty()&&!smoke) g.audio.init();
+    if(shot.empty()&&!smoke&&g.pad.init()) g.status=std::string("Gamepad connected: ")+(g.pad.name?g.pad.name:"controller");
     setup_view(view);
     if(!shot.empty()||smoke){
         for(int i=0;i<5;i++){ g.t+=1.0/60; g.station.rot+=g.station.rot_rate/60; render(); }
@@ -543,6 +552,9 @@ int main(int argc,char** argv){
                 else if(sc==SC_DOWN) g.ship.pips.adjust(0,-1);
                 else if(sc==SC_LEFT) g.ship.pips.adjust(1,1);
                 else if(sc==SC_RIGHT) g.ship.pips.adjust(2,1);
+                else if(sc==SC_L){ g.lights=!g.lights; g.status=g.lights?"Lights on":"Lights off"; }
+                else if(sc==SC_HOME){ g.scoop=!g.scoop; g.status=g.scoop?"Cargo scoop deployed":"Cargo scoop retracted"; }
+                else if(sc==SC_U&&g.ship.dock!=DockState::Docked){ g.hardpoints=!g.hardpoints; g.status=g.hardpoints?"Hardpoints deployed":"Hardpoints retracted"; g.audio.tone(480); }
                 else if(sc==SC_U&&g.ship.dock==DockState::Docked){
                     g.ship.dock=DockState::Inside; g.ship.pos={0,-60,180}; g.ship.vel={0,0,40};
                     g.status="Launch. Exit through mailslot, green right.";
@@ -578,6 +590,26 @@ int main(int argc,char** argv){
             if(keys[SC_W]) g.ship.throttle=std::min(1.0,g.ship.throttle+dt*0.7);
             if(keys[SC_S]) g.ship.throttle=std::max(-1.0,g.ship.throttle-dt*0.7);
             in.boost=keys[SC_TAB];
+            if(g.pad.connected()){
+                PadState ps=g.pad.poll(); PadInput pi=map_pad(ps);
+                if(std::abs(pi.pitch)>0.01) in.pitch=pi.pitch;
+                if(std::abs(pi.roll)>0.01) in.roll=pi.roll;
+                if(std::abs(pi.yaw)>0.01) in.yaw=pi.yaw;
+                if(pi.strafe) in.strafe=pi.strafe;
+                if(std::abs(pi.vertical)>0.01) in.vertical=pi.vertical;
+                g.ship.throttle=std::clamp(g.ship.throttle+pi.throttle_delta*dt*0.9,-1.0,1.0);
+                in.boost=in.boost||pi.boost;
+                auto edge=[&](bool now,bool prev){return now&&!prev;};
+                if(edge(ps.b,g.pad_prev.b)){ g.ship.fa_on=!g.ship.fa_on; g.status=g.ship.fa_on?"Flight assist ON":"Flight assist OFF"; }
+                if(edge(ps.x,g.pad_prev.x)){ g.target_idx=(g.target_idx+1)%4; g.target=g.target_idx==0?"Cinder Ring Station":"Traffic Contact "+std::to_string(g.target_idx); }
+                if(edge(ps.y,g.pad_prev.y)){ g.ship.gear=!g.ship.gear; g.status=g.ship.gear?"Landing gear deployed":"Landing gear retracted"; }
+                if(edge(ps.start,g.pad_prev.start)) g.help=!g.help;
+                if(edge(ps.dpad_up,g.pad_prev.dpad_up)) g.ship.pips.adjust(0,1);
+                if(edge(ps.dpad_down,g.pad_prev.dpad_down)) g.ship.pips.adjust(0,-1);
+                if(edge(ps.dpad_left,g.pad_prev.dpad_left)) g.ship.pips.adjust(1,1);
+                if(edge(ps.dpad_right,g.pad_prev.dpad_right)) g.ship.pips.adjust(2,1);
+                g.pad_prev=ps;
+            }
             Vec3 prev=g.ship.pos;
             g.ship.step(dt,in);
             if(g.station.inside_bay(g.ship.pos)){

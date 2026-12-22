@@ -13,3 +13,6 @@ Galaxy sim: seeded 50-system bubble + deep-star function, FSD/supercruise math, 
 
 ## v0.0.0.4
 Flight physics: mass/inertia, angular dampening FA-on, true Newtonian FA-off, thruster accel hierarchy main62/lat30/vert25, boost spool inertia, damping/drift/boost tests.
+
+## v0.0.0.5
+Controls audit vs Elite + gamepad support (sticks/triggers/buttons/dpad pips, deadzones, mapping tests), hardpoints/lights/scoop keys, CONTROLS.md.

@@ -1,5 +1,7 @@
 #include "../src/sim/flight.h"
 #include "../src/sim/galaxy.h"
+#define PERIGEE_NO_SDL_PAD
+#include "../src/client/gamepad.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -69,6 +71,9 @@ int main(){
       assert(l.speed()>60&&l.speed()<100); } // lateral weaker than main
     { Ship b; b.throttle=1; Input i{}; i.boost=true; b.step(1.0/60,i);
       assert(b.boost_ramp<0.1); for(int k=0;k<120;k++)b.step(1.0/60,i); assert(b.boost_ramp>0.9); }
-    std::printf("all flight+galaxy+physics tests passed\n");
+    { PadState p; assert(map_pad(p).pitch==0); p.lx=0.05; assert(map_pad(p).roll==0); // deadzone
+      p.lx=1; p.ly=-1; p.rt=1; p.a=true; auto m=map_pad(p);
+      assert(m.roll>0.99&&m.pitch>0.99&&m.throttle_delta>0.9&&m.boost); }
+    std::printf("all flight+galaxy+physics+pad tests passed\n");
     return 0;
 }
