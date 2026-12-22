@@ -1,4 +1,4 @@
-// PERIGEE v0.0.0.9 client: cockpit + HUD + weak-yaw flight + docking.
+// PERIGEE v0.0.0.10 client: cockpit + HUD + weak-yaw flight + docking.
 // C++17/SDL2/OpenGL cel, HD3000-safe, minimal ABI (platform.h).
 // Controls (Elite standard): mouse pitch/roll, A/D yaw, Q/E strafe,
 // R/F vertical, W/S throttle, X zero, Tab boost, Z FA, arrows pips,
@@ -157,7 +157,7 @@ void draw_rock(const Rock& r){
     glPopMatrix();
 }
 
-constexpr const char* kVersion="0.0.0.9";
+constexpr const char* kVersion="0.0.0.10";
 struct Game {
     Ship ship; Station station;
     double t=0; int W=1366,H=768;
@@ -732,7 +732,8 @@ int main(int argc,char** argv){
             if(g.pirate_alive){ Vec3 to=g.ship.pos-g.pirate_pos; double pd=to.len();
                 if(pd>420) g.pirate_pos=g.pirate_pos+to.norm()*(dt*95);
                 if(pd<1500&&std::fmod(g.t,1.7)<dt){ if(g.ship.shield>0)g.ship.shield=std::max(0.0,g.ship.shield-0.04*(2-g.ship.pips.sys)*0.5);
-                    else g.ship.hull=std::max(0.0,g.ship.hull-0.03); g.status="Under fire! Pips to SYS, boost away or fight."; g.audio.tone(200); } }
+                    else g.ship.hull=std::max(0.0,g.ship.hull-0.03);
+                    g.status="Under fire! Pips to SYS, boost away or fight."; g.audio.tone(200); } }
             Vec3 prev=g.ship.pos;
             g.ship.step(dt,in);
             if(g.station.inside_bay(g.ship.pos)){

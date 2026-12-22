@@ -57,13 +57,15 @@ int main(){
     // Inertia/dampening physics
     { Ship a; a.throttle=1; Input i{}; for(int k=0;k<60;k++)a.step(1.0/60,i);
       double v1=a.speed(); assert(v1>20&&v1<90); // accel-limited, not snap to 280
-      for(int k=0;k<600;k++)a.step(1.0/60,i); assert(a.speed()>240); }
+      for(int k=0;k<600;k++)a.step(1.0/60,i);
+      assert(a.speed()>240); }
     { Ship heavy; heavy.mass_t=420; heavy.throttle=1; Input i{};
       Ship light; light.throttle=1;
       for(int k=0;k<120;k++){heavy.step(1.0/60,i);light.step(1.0/60,i);}
       assert(heavy.speed()<light.speed()*0.75); } // mass inertia
     { Ship d; d.vel={100,0,0}; d.throttle=0; Input i{}; // FA-on damping kills drift
-      for(int k=0;k<600;k++)d.step(1.0/60,i); assert(d.speed()<5); }
+      for(int k=0;k<600;k++)d.step(1.0/60,i);
+      assert(d.speed()<5); }
     { Ship d; d.fa_on=false; d.vel={100,0,0}; d.angvel={0.5,0,0}; Input i{};
       for(int k=0;k<600;k++)d.step(1.0/60,i);
       assert(std::abs(d.speed()-100)<1); assert(std::abs(d.angvel.x-0.5)<0.01); } // true Newtonian

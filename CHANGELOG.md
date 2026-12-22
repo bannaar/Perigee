@@ -28,3 +28,6 @@ System map (B), discovery honk (H) cartographics data, save/load F5/F8.
 
 ## v0.0.0.9
 Title screen, engine trail, version display.
+
+## v0.0.0.10
+3-hour commission wrap: docs/known-gaps updated, harness views title/galaxymap/supercruise/combat/systemmap.

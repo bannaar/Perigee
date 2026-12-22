@@ -1,4 +1,4 @@
-# PERIGEE Phase 0 quickstart (EliteBook)
+# PERIGEE v0.0.0.10 quickstart (EliteBook)
     cd ~/Perigee
     git pull
     chmod +x run.sh install.sh scripts/elitebook_harness.sh
@@ -15,4 +15,4 @@ Then: ./scripts/elitebook_harness.sh  and tell Beacon the uploaded branch.
 
 
 ## v0.0.0.2
-Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, external zoom, target cycling. (v0.0.0.1 = Phase 0.)
+Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, external zoom, target cycling. (v0.0.0.1 = v0.0.0.10.)

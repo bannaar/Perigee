@@ -6,7 +6,7 @@ reimplemented, original names/art/lore.
 
 Target: HP EliteBook 8460p (i5-2410M, HD 3000, 1366x768), C++17/SDL2/OpenGL cel.
 
-## Phase 0
+## v0.0.0.10
 Cockpit + HUD (radar disc, pips SYS/ENG/WEP, throttle/blue zone, heat/fuel,
 target panel, compass), Aster starter ship, weak-yaw flight (mouse pitch/roll,
 A/D yaw, Q/E strafe, R/F vertical, W/S throttle, Tab boost, Z FA on/off),
@@ -24,4 +24,4 @@ Also: git config core.fileMode false  (prevents chmod blocking pulls)
 
 
 ## v0.0.0.2
-Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, external zoom, target cycling. (v0.0.0.1 = Phase 0.)
+Feel polish: rotational correction, speed/landing warnings, boost FOV/shake, external zoom, target cycling. (v0.0.0.1 = v0.0.0.10.)
